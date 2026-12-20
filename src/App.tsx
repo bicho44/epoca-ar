@@ -270,6 +270,7 @@ export default function App() {
     setSelectedBuildingId(b.id);
     const firstPhoto = photos.find((p) => p.buildingId === b.id);
     setSelectedPhotoId(firstPhoto?.id || null);
+    setMobileTab('map');
   };
 
   const handleStartTour = (tour: Tour, guidedStepMode: boolean) => {
@@ -991,7 +992,7 @@ export default function App() {
                 </div>
               ) : (
                 /* Mobile Quick-Peek Horizontal Carousel Over Map */
-                cityBuildings.length > 0 && (
+                !selectedBuilding && cityBuildings.length > 0 && (
                   <div className="pointer-events-auto absolute bottom-3 left-0 right-0 z-[500] flex snap-x gap-2.5 overflow-x-auto px-3 pb-1 md:hidden">
                     {cityBuildings.map((b) => {
                       const bPhotos = photos.filter((p) => p.buildingId === b.id);

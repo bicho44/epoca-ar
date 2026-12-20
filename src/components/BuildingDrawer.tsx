@@ -1,11 +1,14 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
-  ArrowLeft,
   Camera,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Compass,
   Heart,
   MapPin,
+  Maximize2,
+  Minimize2,
   Sliders,
   Sparkles,
   Type,
@@ -46,95 +49,230 @@ export const BuildingDrawer: React.FC<BuildingDrawerProps> = ({
   onClose,
 }) => {
   const activePhoto = photos.find((p) => p.id === selectedPhotoId) || photos[0] || null;
+  const [sheetMode, setSheetMode] = useState<'card' | 'full'>('card');
+  const [dragDeltaY, setDragDeltaY] = useState(0);
+  const [isDragging, setIsDragging] = useState(false);
+  const dragStartYRef = useRef<number | null>(null);
+  const scrollBodyRef = useRef<HTMLDivElement | null>(null);
+
+  // Reset scroll to top when switching buildings
+  useEffect(() => {
+    if (scrollBodyRef.current) {
+      scrollBodyRef.current.scrollTop = 0;
+    }
+  }, [building.id]);
 
   const distToBuilding = userLocation
     ? haversineMeters(userLocation, { lat: building.lat, lng: building.lng })
     : null;
 
+  const isExpanded = sheetMode === 'full';
+
+  // Touch & pointer drag handlers on the grab handle / top header
+  const handleDragStart = (clientY: number) => {
+    dragStartYRef.current = clientY;
+    setIsDragging(true);
+    setDragDeltaY(0);
+  };
+
+  const handleDragMove = (clientY: number) => {
+    if (dragStartYRef.current === null) return;
+    const delta = clientY - dragStartYRef.current;
+    // Clamp visual drag so it feels elastic and physical
+    const clamped = isExpanded
+      ? Math.max(-24, Math.min(240, delta))
+      : Math.max(-220, Math.min(220, delta));
+    setDragDeltaY(clamped);
+  };
+
+  const handleDragEnd = () => {
+    if (dragStartYRef.current === null) return;
+    const delta = dragDeltaY;
+    dragStartYRef.current = null;
+    setIsDragging(false);
+    setDragDeltaY(0);
+
+    if (!isExpanded) {
+      if (delta < -42) {
+        setSheetMode('full');
+      } else if (delta > 75) {
+        onClose();
+      }
+    } else if (delta > 52) {
+      setSheetMode('card');
+    }
+  };
+
+  const mobileSheetClasses = isExpanded
+    ? 'fixed inset-0 z-[950] h-[100dvh] rounded-none border-0'
+    : 'fixed inset-x-2.5 bottom-2.5 z-[950] h-[54dvh] max-h-[54dvh] rounded-3xl border border-paper-300 shadow-[0_-12px_38px_-8px_rgba(35,28,22,0.36)]';
+
   return (
     <div
-      className="fixed inset-0 z-[950] flex h-[100dvh] w-full flex-col overflow-hidden bg-paper-50 text-ink-900 md:static md:z-auto md:h-full md:rounded-2xl md:border md:border-paper-300 md:shadow-editorial"
+      className={`${mobileSheetClasses} flex flex-col overflow-hidden bg-paper-50/98 text-ink-900 backdrop-blur md:static md:inset-auto md:z-auto md:h-full md:max-h-full md:w-full md:rounded-2xl md:border md:border-paper-300 md:bg-paper-50 md:shadow-editorial ${
+        isDragging ? '' : 'transition-all duration-300 ease-out'
+      }`}
+      style={
+        dragDeltaY !== 0
+          ? { transform: `translateY(${dragDeltaY}px)` }
+          : undefined
+      }
       role="dialog"
       aria-label={`Ficha histórica de ${building.name}`}
     >
-      {/* Sticky Top Navigation Bar (always accessible while reading) */}
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-paper-300 bg-paper-50/95 px-3 py-2.5 backdrop-blur">
+      {/* Mobile Draggable Handle & Top Control Bar */}
+      <div
+        onTouchStart={(e) => handleDragStart(e.touches[0].clientY)}
+        onTouchMove={(e) => handleDragMove(e.touches[0].clientY)}
+        onTouchEnd={handleDragEnd}
+        onTouchCancel={handleDragEnd}
+        className="shrink-0 touch-none select-none border-b border-paper-300/90 bg-paper-50/95 px-3 pb-2.5 pt-2 backdrop-blur"
+      >
+        {/* Mobile grab pill (tap to toggle expand/collapse or drag up/down) */}
         <button
           type="button"
-          onClick={onClose}
-          className="inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-semibold text-ink-900 hover:bg-paper-200"
+          onClick={() => setSheetMode((m) => (m === 'card' ? 'full' : 'card'))}
+          className="mx-auto mb-2 flex w-full flex-col items-center justify-center py-0.5 md:hidden"
+          aria-label={isExpanded ? 'Contraer tarjeta al mapa' : 'Ampliar ficha a pantalla completa'}
         >
-          <ArrowLeft className="h-4 w-4 md:hidden" />
-          <X className="hidden h-4 w-4 md:block" />
-          <span className="md:hidden">Volver</span>
+          <span className="h-1.5 w-12 rounded-full bg-paper-300" />
+          <span className="mt-1 flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-ink-400">
+            {isExpanded ? (
+              <>
+                <ChevronDown className="h-3 w-3" /> Deslizá o tocá para volver al mapa
+              </>
+            ) : (
+              <>
+                <ChevronUp className="h-3 w-3 text-copper-600" /> Deslizá o tocá para ampliar
+              </>
+            )}
+          </span>
         </button>
 
-        <span className="min-w-0 flex-1 truncate text-center font-editorial text-base font-bold text-ink-900">
-          {building.name}
-        </span>
+        {/* Compact Header Row */}
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-1 items-center gap-2.5">
+            {/* Compact thumbnail in floating card mode on mobile */}
+            {!isExpanded && (
+              <img
+                src={activePhoto?.imageUrl || building.coverPhotoUrl}
+                alt={building.name}
+                className="h-11 w-12 shrink-0 rounded-xl border border-paper-300 object-cover md:hidden"
+              />
+            )}
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="rounded-md bg-copper-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-copper-600">
+                  {building.yearBuilt}
+                </span>
+                {distToBuilding !== null && (
+                  <span className="rounded-md bg-pine-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-pine-700">
+                    {formatDistance(distToBuilding)}
+                  </span>
+                )}
+                {activePhoto && (
+                  <span className="inline-flex items-center gap-0.5 font-mono text-[10px] text-ink-500">
+                    <Compass className="h-3 w-3 text-copper-500" />
+                    {activePhoto.azimuthDeg}° {cardinalDirectionEs(activePhoto.azimuthDeg)}
+                  </span>
+                )}
+              </div>
+              <h2 className="truncate font-editorial text-lg font-bold leading-tight text-ink-900">
+                {building.name}
+              </h2>
+            </div>
+          </div>
 
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={onOpenTypography}
-            className="flex h-9 items-center gap-1 rounded-xl border border-paper-300 bg-paper-100 px-2.5 text-xs font-bold text-ink-900 hover:bg-paper-200"
-            title="Ajustar tamaño y tipografía"
-          >
-            <Type className="h-3.5 w-3.5 text-copper-600" />
-            <span>Aa</span>
-          </button>
-          <button
-            type="button"
-            onClick={onToggleFavorite}
-            className={`flex h-9 w-9 items-center justify-center rounded-xl border transition ${
-              isFavorite
-                ? 'border-copper-500 bg-copper-500 text-paper-50'
-                : 'border-paper-300 bg-paper-100 text-ink-700 hover:bg-paper-200'
-            }`}
-            title={isFavorite ? 'Quitar de favoritos' : 'Guardar en favoritos'}
-          >
-            <Heart className={`h-4 w-4 ${isFavorite ? 'fill-current' : ''}`} />
-          </button>
+          <div className="flex shrink-0 items-center gap-1">
+            {/* Mobile Expand / Collapse Toggle Button */}
+            <button
+              type="button"
+              onClick={() => setSheetMode((m) => (m === 'card' ? 'full' : 'card'))}
+              className="flex h-8 w-8 items-center justify-center rounded-xl border border-copper-400/50 bg-copper-100/60 text-copper-600 hover:bg-copper-100 md:hidden"
+              title={isExpanded ? 'Minimizar sobre el mapa' : 'Ampliar a pantalla completa'}
+              aria-label={isExpanded ? 'Minimizar ficha' : 'Ampliar ficha'}
+            >
+              {isExpanded ? (
+                <Minimize2 className="h-4 w-4" />
+              ) : (
+                <Maximize2 className="h-4 w-4" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenTypography}
+              className="flex h-8 items-center gap-1 rounded-xl border border-paper-300 bg-paper-100 px-2 text-xs font-bold text-ink-900 hover:bg-paper-200"
+              title="Ajustar tamaño y tipografía"
+            >
+              <Type className="h-3.5 w-3.5 text-copper-600" />
+              <span>Aa</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onToggleFavorite}
+              className={`flex h-8 w-8 items-center justify-center rounded-xl border transition ${
+                isFavorite
+                  ? 'border-copper-500 bg-copper-500 text-paper-50'
+                  : 'border-paper-300 bg-paper-100 text-ink-700 hover:bg-paper-200'
+              }`}
+              title={isFavorite ? 'Quitar de favoritos' : 'Guardar en favoritos'}
+            >
+              <Heart className={`h-3.5 w-3.5 ${isFavorite ? 'fill-current' : ''}`} />
+            </button>
+
+            <button
+              type="button"
+              onClick={onClose}
+              className="flex h-8 w-8 items-center justify-center rounded-xl border border-paper-300 bg-paper-100 text-ink-700 hover:bg-paper-200"
+              title="Cerrar ficha"
+              aria-label="Cerrar ficha"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
       </div>
 
-      {/* Unified Smooth Scrollable Content (Hero + Complete Review + Photos + Curiosities) */}
-      <div className="touch-scroll min-h-0 flex-1 overflow-y-auto">
-        {/* Scrollable Hero Photo */}
-        <div className="relative aspect-[16/10] max-h-60 w-full overflow-hidden bg-ink-900">
+      {/* Unified Smooth Scrollable Content (Works seamlessly in BOTH floating card & expanded full modes) */}
+      <div ref={scrollBodyRef} className="touch-scroll min-h-0 flex-1 overflow-y-auto">
+        {/* Full Hero Photo: shown in expanded mobile mode AND always on desktop */}
+        <div
+          className={`${
+            isExpanded ? 'block' : 'hidden md:block'
+          } relative aspect-[16/10] max-h-56 w-full overflow-hidden bg-ink-900`}
+        >
           <img
             src={activePhoto?.imageUrl || building.coverPhotoUrl}
             alt={building.name}
             className="h-full w-full object-cover opacity-95"
           />
-          <div className="absolute inset-0 bg-gradient-to-t from-ink-900/90 via-ink-900/20 to-transparent" />
+          <div className="absolute inset-0 bg-gradient-to-t from-ink-900/85 via-ink-900/20 to-transparent" />
           <div className="absolute bottom-3 left-4 right-4 text-paper-50">
-            <div className="mb-1.5 flex flex-wrap items-center gap-1.5 text-xs">
-              <span className="rounded-full bg-copper-500 px-2.5 py-0.5 font-mono font-semibold">
-                {building.yearBuilt}
-              </span>
-              {distToBuilding !== null && (
-                <span className="rounded-full bg-pine-700/90 px-2.5 py-0.5 font-mono font-medium">
-                  {formatDistance(distToBuilding)}
-                </span>
-              )}
-              {activePhoto && (
-                <span className="inline-flex items-center gap-1 rounded-full bg-black/55 px-2.5 py-0.5 font-mono backdrop-blur">
-                  <Compass className="h-3 w-3 text-copper-400" />
-                  {activePhoto.azimuthDeg}° {cardinalDirectionEs(activePhoto.azimuthDeg)}
-                </span>
-              )}
-            </div>
-            <h2 className="font-editorial text-2xl font-bold leading-tight">{building.name}</h2>
+            <p className="text-xs text-paper-200">{building.style}</p>
+            <h3 className="font-editorial text-2xl font-bold leading-tight">{building.name}</h3>
           </div>
         </div>
 
-        {/* Full Readable Body */}
-        <div className="space-y-5 p-4 pb-8">
+        {/* Complete Readable Body */}
+        <div className="space-y-4 p-4 pb-8">
+          {/* Quick expand callout while in compact floating card mode on mobile */}
+          {!isExpanded && (
+            <button
+              type="button"
+              onClick={() => setSheetMode('full')}
+              className="flex w-full items-center justify-between rounded-2xl border border-copper-400/40 bg-copper-100/50 px-3.5 py-2 text-left text-xs font-semibold text-copper-600 hover:bg-copper-100 md:hidden"
+            >
+              <span>Ampliar tarjeta para leer con más comodidad</span>
+              <Maximize2 className="h-3.5 w-3.5 shrink-0" />
+            </button>
+          )}
+
           {/* Structured Architectural Metadata */}
-          <div className="grid grid-cols-1 gap-2.5 rounded-2xl border border-paper-300 bg-paper-100/80 p-3.5 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-2 rounded-2xl border border-paper-300 bg-paper-100/80 p-3 sm:grid-cols-2">
             <div className="sm:col-span-2">
-              <span className="block text-[11px] font-semibold uppercase tracking-wider text-ink-400">
+              <span className="block text-[10px] font-semibold uppercase tracking-wider text-ink-400">
                 Ubicación
               </span>
               <p className="reading-copy mt-0.5 flex items-start gap-1.5 text-sm text-ink-900">
@@ -143,7 +281,7 @@ export const BuildingDrawer: React.FC<BuildingDrawerProps> = ({
               </p>
             </div>
             <div>
-              <span className="block text-[11px] font-semibold uppercase tracking-wider text-ink-400">
+              <span className="block text-[10px] font-semibold uppercase tracking-wider text-ink-400">
                 Arquitecto / Autor
               </span>
               <p className="reading-copy mt-0.5 text-sm font-semibold text-ink-900">
@@ -151,7 +289,7 @@ export const BuildingDrawer: React.FC<BuildingDrawerProps> = ({
               </p>
             </div>
             <div>
-              <span className="block text-[11px] font-semibold uppercase tracking-wider text-ink-400">
+              <span className="block text-[10px] font-semibold uppercase tracking-wider text-ink-400">
                 Estilo arquitectónico
               </span>
               <p className="reading-copy mt-0.5 text-sm font-semibold text-ink-900">
@@ -161,14 +299,14 @@ export const BuildingDrawer: React.FC<BuildingDrawerProps> = ({
           </div>
 
           {/* Complete Historical Review (Never Clamped) */}
-          <section className="space-y-2">
+          <section className="space-y-1.5">
             <h3 className="font-editorial text-xl font-bold text-ink-900">Reseña histórica</h3>
             <p className="reading-copy text-base text-ink-700">{building.summary}</p>
           </section>
 
           {/* Timeline of Historical Photos */}
           {photos.length > 0 && (
-            <section className="space-y-2.5">
+            <section className="space-y-2">
               <div className="flex flex-wrap items-baseline justify-between gap-1">
                 <h3 className="font-editorial text-xl font-bold text-ink-900">
                   Archivo de época ({photos.length})
@@ -222,7 +360,7 @@ export const BuildingDrawer: React.FC<BuildingDrawerProps> = ({
 
           {/* Curiosities */}
           {building.curiosities.length > 0 && (
-            <section className="space-y-2.5">
+            <section className="space-y-2">
               <h3 className="flex items-center gap-1.5 font-editorial text-xl font-bold text-ink-900">
                 <Sparkles className="h-4 w-4 text-copper-500" />
                 Datos y curiosidades
@@ -256,14 +394,14 @@ export const BuildingDrawer: React.FC<BuildingDrawerProps> = ({
         </div>
       </div>
 
-      {/* Sticky Bottom Action Bar (Always Reachable With One Thumb) */}
-      <div className="safe-bottom shrink-0 border-t border-paper-300 bg-paper-50/95 px-3 pt-3 backdrop-blur">
+      {/* Sticky Bottom Action Bar */}
+      <div className="safe-bottom shrink-0 border-t border-paper-300 bg-paper-50/95 px-3 pt-2.5 backdrop-blur">
         <div className="flex flex-wrap items-center gap-2">
           {activePhoto && (
             <button
               type="button"
               onClick={() => onOpenAR(activePhoto, false)}
-              className="flex min-w-[180px] flex-1 items-center justify-center gap-2 rounded-2xl bg-ink-900 px-4 py-3 text-sm font-bold text-paper-50 shadow hover:bg-ink-700 active:scale-[0.99]"
+              className="flex min-w-[165px] flex-1 items-center justify-center gap-2 rounded-2xl bg-ink-900 px-4 py-2.5 text-sm font-bold text-paper-50 shadow hover:bg-ink-700 active:scale-[0.99]"
             >
               <Camera className="h-4 w-4 text-copper-400" />
               <span>Ver {activePhoto.year} en AR</span>
@@ -273,7 +411,7 @@ export const BuildingDrawer: React.FC<BuildingDrawerProps> = ({
           <button
             type="button"
             onClick={onMarkVisited}
-            className={`inline-flex items-center justify-center gap-1.5 rounded-2xl px-3.5 py-3 text-xs font-bold transition ${
+            className={`inline-flex items-center justify-center gap-1.5 rounded-2xl px-3.5 py-2.5 text-xs font-bold transition ${
               isVisited
                 ? 'bg-pine-100 text-pine-700'
                 : 'border border-pine-600 bg-paper-50 text-pine-700 hover:bg-pine-100/60'
@@ -287,7 +425,7 @@ export const BuildingDrawer: React.FC<BuildingDrawerProps> = ({
             <button
               type="button"
               onClick={() => onOpenAR(activePhoto, true)}
-              className="inline-flex items-center justify-center gap-1 rounded-2xl border border-copper-500 bg-copper-100/50 px-3 py-3 text-xs font-bold text-copper-600 hover:bg-copper-100"
+              className="inline-flex items-center justify-center gap-1 rounded-2xl border border-copper-500 bg-copper-100/50 px-3 py-2.5 text-xs font-bold text-copper-600 hover:bg-copper-100"
               title="Calibrar perspectiva en campo"
             >
               <Sliders className="h-4 w-4" />

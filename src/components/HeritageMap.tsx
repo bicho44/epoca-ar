@@ -244,7 +244,15 @@ export const HeritageMap: React.FC<HeritageMapProps> = ({
     if (!map || !selectedBuildingId) return;
     const b = buildings.find((item) => item.id === selectedBuildingId);
     if (b) {
-      map.panTo([b.lat, b.lng], { animate: true, duration: 0.45 });
+      const isMobile = window.innerWidth < 768;
+      if (isMobile) {
+        const point = map.project([b.lat, b.lng], map.getZoom());
+        const offsetY = Math.round(map.getSize().y * 0.24);
+        const shifted = map.unproject(point.add([0, offsetY]), map.getZoom());
+        map.panTo(shifted, { animate: true, duration: 0.45 });
+      } else {
+        map.panTo([b.lat, b.lng], { animate: true, duration: 0.45 });
+      }
     }
   }, [selectedBuildingId, buildings]);
 
