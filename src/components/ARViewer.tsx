@@ -24,6 +24,7 @@ import {
 } from '../lib/geo';
 import type { Building, HistoricalPhoto } from '../types';
 import { GuideSilhouette } from './GuideSilhouette';
+import { SelfieMode } from './SelfieMode';
 
 interface ARViewerProps {
   building: Building;
@@ -50,6 +51,7 @@ export const ARViewer: React.FC<ARViewerProps> = ({
   onClose,
   onCalibrated,
 }) => {
+  const [cameraMode, setCameraMode] = useState<'facade' | 'selfie'>('facade');
   const [activePhoto, setActivePhoto] = useState<HistoricalPhoto>(initialPhoto);
   const [compareMode, setCompareMode] = useState<'fade' | 'curtain'>('fade');
   const [opacity, setOpacity] = useState(0.68);
@@ -116,8 +118,9 @@ export const ARViewer: React.FC<ARViewerProps> = ({
     setTimeout(() => setToast((prev) => (prev === msg ? null : prev)), 3200);
   }, []);
 
-  // Start rear camera with graceful fallback to interactive simulator on desktop
+  // Start rear camera only when in Fachada AR mode (release cleanly for Selfie front camera)
   useEffect(() => {
+    if (cameraMode !== 'facade') return;
     let stream: MediaStream | null = null;
     let active = true;
 
@@ -156,7 +159,7 @@ export const ARViewer: React.FC<ARViewerProps> = ({
         stream.getTracks().forEach((t) => t.stop());
       }
     };
-  }, []);
+  }, [cameraMode]);
 
   // Check iOS DeviceOrientation permission requirement and attach listener
   const attachOrientationListener = useCallback(() => {
@@ -422,50 +425,93 @@ export const ARViewer: React.FC<ARViewerProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-[1200] flex flex-col bg-ink-900 text-paper-50 select-none">
+    <div className="fixed inset-0 z-[1200] flex h-[100dvh] flex-col bg-ink-900 text-paper-50 select-none">
       {/* Top HUD */}
-      <div className="relative z-20 flex items-center justify-between gap-2 bg-gradient-to-b from-black/85 via-black/55 to-transparent px-3 pb-4 pt-3">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2">
-            {calibratorMode ? (
-              <span className="rounded-full bg-copper-500 px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider text-paper-50">
-                Modo Calibrador
-              </span>
-            ) : (
-              <span className="rounded-full bg-white/15 px-2.5 py-0.5 font-mono text-[11px] text-copper-400">
-                {activePhoto.year}
-              </span>
+      <div className="relative z-20 shrink-0 space-y-2 bg-gradient-to-b from-black/90 via-black/65 to-transparent px-3 pb-3 pt-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {calibratorMode ? (
+                <span className="rounded-full bg-copper-500 px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider text-paper-50">
+                  Modo Calibrador
+                </span>
+              ) : (
+                <span className="rounded-full bg-white/15 px-2.5 py-0.5 font-mono text-[11px] text-copper-400">
+                  {activePhoto.year}
+                </span>
+              )}
+              {cameraMode === 'facade' && (
+                <span
+                  className={`flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[11px] ${
+                    isAligned
+                      ? 'bg-emerald-500/25 text-emerald-300'
+                      : 'bg-amber-500/25 text-amber-200'
+                  }`}
+                >
+                  <Compass className="h-3 w-3" />
+                  {Math.round(liveHeading)}° → {azimuthDeg}° {cardinalDirectionEs(azimuthDeg)}
+                </span>
+              )}
+            </div>
+            <h2 className="truncate font-editorial text-xl font-bold">{building.name}</h2>
+            {cameraMode === 'facade' && (
+              <p className="truncate text-[11px] text-paper-200/80">
+                {distToVantage !== null
+                  ? `A ${formatDistance(distToVantage)} del punto de toma`
+                  : `Orientá la cámara al ${azimuthDeg}° ${cardinalDirectionEs(azimuthDeg)}`}
+                {cameraStatus === 'simulated' ? ' · Simulador de cámara activo' : ''}
+              </p>
             )}
-            <span
-              className={`flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[11px] ${
-                isAligned
-                  ? 'bg-emerald-500/25 text-emerald-300'
-                  : 'bg-amber-500/25 text-amber-200'
-              }`}
-            >
-              <Compass className="h-3 w-3" />
-              {Math.round(liveHeading)}° → {azimuthDeg}° {cardinalDirectionEs(azimuthDeg)}
-            </span>
           </div>
-          <h2 className="truncate font-editorial text-xl font-bold">{building.name}</h2>
-          <p className="truncate text-[11px] text-paper-200/80">
-            {distToVantage !== null
-              ? `A ${formatDistance(distToVantage)} del punto de toma`
-              : `Orientá la cámara al ${azimuthDeg}° ${cardinalDirectionEs(azimuthDeg)}`}
-            {cameraStatus === 'simulated' ? ' · Simulador de cámara activo' : ''}
-          </p>
+
+          <button
+            type="button"
+            onClick={onClose}
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-black/55 text-paper-50 ring-1 ring-white/20 hover:bg-black/80"
+            title="Salir de Realidad Aumentada"
+          >
+            <X className="h-5 w-5" />
+          </button>
         </div>
 
-        <button
-          type="button"
-          onClick={onClose}
-          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-black/55 text-paper-50 ring-1 ring-white/20 hover:bg-black/80"
-          title="Salir de Realidad Aumentada"
-        >
-          <X className="h-5 w-5" />
-        </button>
+        {/* Mode Switcher: Fachada AR vs Selfie de Época */}
+        {!calibratorMode && (
+          <div className="mx-auto flex w-full max-w-xs rounded-2xl border border-white/15 bg-black/55 p-1 text-xs backdrop-blur">
+            <button
+              type="button"
+              onClick={() => setCameraMode('facade')}
+              className={`flex-1 rounded-xl px-3 py-1.5 font-semibold transition ${
+                cameraMode === 'facade'
+                  ? 'bg-copper-500 text-paper-50 shadow'
+                  : 'text-paper-200 hover:text-white'
+              }`}
+            >
+              Fachada AR
+            </button>
+            <button
+              type="button"
+              onClick={() => setCameraMode('selfie')}
+              className={`flex-1 rounded-xl px-3 py-1.5 font-semibold transition ${
+                cameraMode === 'selfie'
+                  ? 'bg-copper-500 text-paper-50 shadow'
+                  : 'text-paper-200 hover:text-white'
+              }`}
+            >
+              Selfie de Época
+            </button>
+          </div>
+        )}
       </div>
 
+      {cameraMode === 'selfie' && !calibratorMode ? (
+        <SelfieMode
+          building={building}
+          photos={photos}
+          activePhoto={activePhoto}
+          onSelectPhoto={selectEraPhoto}
+        />
+      ) : (
+        <>
       {/* Main Camera & 3D AR Projection Stage */}
       <div
         ref={stageRef}
@@ -821,6 +867,8 @@ export const ARViewer: React.FC<ARViewerProps> = ({
           </button>
         </div>
       </div>
+        </>
+      )}
     </div>
   );
 };

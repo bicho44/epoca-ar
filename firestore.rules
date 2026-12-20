@@ -29,6 +29,8 @@ rules_version = '2';
 //   createdAt (immutable), updatedAt.
 // - Collection users (ID: Firebase Auth uid) -> fields: uid (immutable), email (immutable, verified token email),
 //   displayName (<=120), photoURL (<=500, '' or https), role (usuario|guia|admin), createdAt (immutable), updatedAt.
+// - Collection userInvites (ID: normalized lowercase email) -> fields: email (immutable, lowercase valid email == emailId),
+//   displayName (<=120), role (usuario|guia|admin), invitedBy (immutable admin uid <=128), createdAt (immutable), updatedAt.
 // - Collection userProgress (ID: Firebase Auth uid) -> fields: ownerId (immutable == uid),
 //   favoriteBuildingIds (unique non-empty string list <=500, joined <=40500), visitedBuildingIds (unique non-empty
 //   string list <=500, joined <=40500), completedTourIds (unique non-empty string list <=200, joined <=16200),
@@ -53,14 +55,24 @@ rules_version = '2';
 //     delete: owning guide or admin.
 // - users (contains PII email):
 //     get: owner or admin; list: admin only;
-//     create: owner with verified email token (role == 'usuario' or bootstrap admin);
+//     create: owner with verified email token (consumes any existing userInvites/{verifiedEmailLower} atomically via
+//             !existsAfter(...); role == 'usuario', or bootstrap admin, or matching pre-assigned invite role);
 //     update: owner (only displayName, photoURL, updatedAt) OR admin on another user (only role, updatedAt;
 //             bootstrap admin protected);
 //     delete: admin only (cannot self-delete; bootstrap admin protected).
+// - userInvites (contains PII email):
+//     get: admin OR authenticated user with verified email whose lowercase token email == emailId;
+//     list: admin only;
+//     create: admin with verified email (strict schema, lowercase email == emailId, invitedBy == auth.uid,
+//             no self-invites, bootstrap admin protected);
+//     update: admin with verified email (only displayName, role, updatedAt mutable; email/invitedBy/createdAt
+//             immutable; no self-invites; bootstrap admin protected);
+//     delete: admin (bootstrap admin protected) OR verified invited user consuming their own invite atomically
+//             in the same batch that creates their missing users/{uid} document.
 // - userProgress, userPreferences:
-//     get: owner or admin; list: admin only;
+//     get: owner only; list: denied;
 //     create/update: owner only (ownerId == docId == auth.uid, immutable ownerId);
-//     delete: owner or admin.
+//     delete: owner only.
 
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -73,10 +85,16 @@ service cloud.firestore {
       return isAuthenticated() && request.auth.uid == userId;
     }
 
-    function isBootstrapAdmin() {
+    function hasVerifiedEmail() {
       return isAuthenticated()
         && request.auth.token.get('email_verified', false) == true
-        && request.auth.token.get('email', '') == 'bicho44@gmail.com';
+        && request.auth.token.get('email', '') is string
+        && request.auth.token.get('email', '').size() >= 3;
+    }
+
+    function isBootstrapAdmin() {
+      return hasVerifiedEmail()
+        && request.auth.token.get('email', '').lower() == 'bicho44@gmail.com';
     }
 
     function isAdmin() {
@@ -347,6 +365,22 @@ service cloud.firestore {
         && isValidIsoString(data.updatedAt);
     }
 
+    function isValidUserInvite(data) {
+      return data.keys().hasAll([
+          'email', 'displayName', 'role', 'invitedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'email', 'displayName', 'role', 'invitedBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidEmail(data.email)
+        && data.email == data.email.lower()
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.role in ['usuario', 'guia', 'admin']
+        && data.invitedBy is string && data.invitedBy.size() >= 1 && data.invitedBy.size() <= 128
+        && isValidIsoString(data.createdAt)
+        && isValidIsoString(data.updatedAt);
+    }
+
     match /cities/{cityId} {
       allow get: if (resource != null && resource.data.get('isPublished', false) == true) || isAdmin();
       allow list: if resource.data.isPublished == true || isAdmin();
@@ -458,10 +492,13 @@ service cloud.firestore {
       allow create: if isOwner(uid)
         && isValidUserProfile(request.resource.data)
         && request.resource.data.uid == uid
-        && request.auth.token.get('email_verified', false) == true
+        && hasVerifiedEmail()
         && request.resource.data.email == request.auth.token.get('email', '')
+        && !existsAfter(/databases/$(database)/documents/userInvites/$(request.auth.token.get('email', '').lower()))
         && (request.resource.data.role == 'usuario'
-          || (isBootstrapAdmin() && request.resource.data.role == 'admin'));
+          || (isBootstrapAdmin() && request.resource.data.role == 'admin')
+          || (exists(/databases/$(database)/documents/userInvites/$(request.auth.token.get('email', '').lower()))
+            && request.resource.data.role == get(/databases/$(database)/documents/userInvites/$(request.auth.token.get('email', '').lower())).data.get('role', 'usuario')));
       allow update: if isValidUserProfile(request.resource.data)
         && areImmutableFieldsUnchanged(['uid', 'email', 'createdAt'])
         && ((isOwner(uid)
@@ -470,34 +507,62 @@ service cloud.firestore {
           || (isAdmin()
             && request.auth.uid != uid
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['role', 'updatedAt'])
-            && (resource.data.get('email', '') != 'bicho44@gmail.com' || isBootstrapAdmin())));
+            && ((resource.data.get('email', '') is string && resource.data.get('email', '').lower() != 'bicho44@gmail.com') || isBootstrapAdmin())));
       allow delete: if isAdmin()
         && request.auth.uid != uid
-        && ((resource != null && resource.data.get('email', '') != 'bicho44@gmail.com') || isBootstrapAdmin());
+        && ((resource != null && resource.data.get('email', '') is string && resource.data.get('email', '').lower() != 'bicho44@gmail.com') || isBootstrapAdmin());
+    }
+
+    match /userInvites/{emailId} {
+      allow get: if isAdmin()
+        || (hasVerifiedEmail()
+          && request.auth.token.get('email', '').lower() == emailId);
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && hasVerifiedEmail()
+        && isValidUserInvite(request.resource.data)
+        && request.resource.data.email == emailId
+        && request.resource.data.invitedBy == request.auth.uid
+        && emailId.lower() != request.auth.token.get('email', '').lower()
+        && (emailId.lower() != 'bicho44@gmail.com' || isBootstrapAdmin());
+      allow update: if isAdmin()
+        && hasVerifiedEmail()
+        && isValidUserInvite(request.resource.data)
+        && areImmutableFieldsUnchanged(['email', 'invitedBy', 'createdAt'])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'role', 'updatedAt'])
+        && emailId.lower() != request.auth.token.get('email', '').lower()
+        && (emailId.lower() != 'bicho44@gmail.com' || isBootstrapAdmin());
+      allow delete: if (isAdmin()
+          && (emailId.lower() != 'bicho44@gmail.com' || isBootstrapAdmin()))
+        || (hasVerifiedEmail()
+          && request.auth.token.get('email', '').lower() == emailId
+          && emailId.lower() != 'bicho44@gmail.com'
+          && !exists(/databases/$(database)/documents/users/$(request.auth.uid))
+          && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)));
     }
 
     match /userProgress/{uid} {
-      allow get: if isOwner(uid) || isAdmin();
-      allow list: if isAdmin();
+      allow get: if isOwner(uid);
+      allow list: if false;
       allow create: if isOwner(uid)
         && request.resource.data.ownerId == uid
         && isValidUserProgress(request.resource.data);
       allow update: if isOwner(uid)
         && areImmutableFieldsUnchanged(['ownerId'])
         && isValidUserProgress(request.resource.data);
-      allow delete: if isOwner(uid) || isAdmin();
+      allow delete: if isOwner(uid);
     }
 
     match /userPreferences/{uid} {
-      allow get: if isOwner(uid) || isAdmin();
-      allow list: if isAdmin();
+      allow get: if isOwner(uid);
+      allow list: if false;
       allow create: if isOwner(uid)
         && request.resource.data.ownerId == uid
         && isValidUserPreferences(request.resource.data);
       allow update: if isOwner(uid)
         && areImmutableFieldsUnchanged(['ownerId'])
         && isValidUserPreferences(request.resource.data);
-      allow delete: if isOwner(uid) || isAdmin();
+      allow delete: if isOwner(uid);
     }
   }
 }

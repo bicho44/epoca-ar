@@ -138,3 +138,12 @@ export interface UserProgress {
   completedTourIds: string[];
   updatedAt: string;
 }
+
+export interface UserInvite {
+  email: string;
+  displayName: string;
+  role: UserRole;
+  invitedBy: string;
+  createdAt: string;
+  updatedAt: string;
+}

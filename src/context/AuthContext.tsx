@@ -5,7 +5,7 @@ import {
   signOut as firebaseSignOut,
   type User,
 } from 'firebase/auth';
-import { doc, getDoc, onSnapshot, setDoc, type Unsubscribe } from 'firebase/firestore';
+import { doc, getDoc, onSnapshot, setDoc, writeBatch, type Unsubscribe } from 'firebase/firestore';
 import {
   auth,
   db,
@@ -83,22 +83,58 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       const userRef = doc(db, 'users', fbUser.uid);
       const isBootstrapAdmin =
-        fbUser.email === BOOTSTRAP_ADMIN_EMAIL && fbUser.emailVerified === true;
+        fbUser.email?.trim().toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase() &&
+        fbUser.emailVerified === true;
 
       try {
         const snap = await getDoc(userRef);
         const now = new Date().toISOString();
         if (!snap.exists()) {
+          let assignedRole: UserRole = isBootstrapAdmin ? 'admin' : 'usuario';
+          let invitedName = '';
+          let inviteRefToConsume: ReturnType<typeof doc> | null = null;
+          if (fbUser.email && fbUser.emailVerified) {
+            try {
+              const candidateRef = doc(db, 'userInvites', fbUser.email.trim().toLowerCase());
+              const inviteSnap = await getDoc(candidateRef);
+              if (inviteSnap.exists()) {
+                inviteRefToConsume = candidateRef;
+                const inviteData = inviteSnap.data() as { role?: UserRole; displayName?: string };
+                if (
+                  !isBootstrapAdmin &&
+                  (inviteData.role === 'usuario' ||
+                    inviteData.role === 'guia' ||
+                    inviteData.role === 'admin')
+                ) {
+                  assignedRole = inviteData.role;
+                }
+                if (inviteData.displayName) {
+                  invitedName = inviteData.displayName;
+                }
+              }
+            } catch {
+              // no invite or permission denied; keep default role
+            }
+          }
+
           const initialProfile: UserProfile = {
             uid: fbUser.uid,
             email: fbUser.email || '',
-            displayName: fbUser.displayName || 'Visitante',
+            displayName: fbUser.displayName || invitedName || 'Visitante',
             photoURL: fbUser.photoURL || '',
-            role: isBootstrapAdmin ? 'admin' : 'usuario',
+            role: assignedRole,
             createdAt: now,
             updatedAt: now,
           };
-          await setDoc(userRef, initialProfile);
+
+          if (inviteRefToConsume) {
+            const batch = writeBatch(db);
+            batch.set(userRef, initialProfile);
+            batch.delete(inviteRefToConsume);
+            await batch.commit();
+          } else {
+            await setDoc(userRef, initialProfile);
+          }
         } else {
           const existing = snap.data() as UserProfile;
           if (
@@ -291,7 +327,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   );
 
   const effectiveRole: UserRole =
-    user?.email === BOOTSTRAP_ADMIN_EMAIL && user.emailVerified
+    user?.email?.trim().toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase() && user.emailVerified
       ? 'admin'
       : profile?.role || 'usuario';
 

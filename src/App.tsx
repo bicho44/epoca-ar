@@ -35,6 +35,7 @@ import { ARViewer } from './components/ARViewer';
 import { GuideConsole } from './components/GuideConsole';
 import { AdminPanel } from './components/AdminPanel';
 import { UserProfileSheet } from './components/UserProfileSheet';
+import { FormattedText, stripFormatting } from './components/FormattedText';
 
 type AppView = 'explore' | 'guide' | 'admin';
 type MobileExploreTab = 'map' | 'guide';
@@ -496,7 +497,7 @@ export default function App() {
                       </span>
                     )}
                   </div>
-                  <p className="reading-copy mt-2 text-sm text-ink-700">{tour.description}</p>
+                  <FormattedText text={tour.description} className="mt-2 text-sm text-ink-700" />
 
                   <div className="mt-3.5 flex flex-wrap gap-2">
                     <button
@@ -582,7 +583,7 @@ export default function App() {
                       </div>
                       <p className="mt-0.5 text-xs text-ink-500">{b.address}</p>
                       <p className="reading-copy mt-1.5 line-clamp-2 text-xs text-ink-700">
-                        {b.summary}
+                        {stripFormatting(b.summary)}
                       </p>
                       <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
                         <span className="rounded-full bg-copper-100 px-2.5 py-0.5 font-semibold text-copper-600">
@@ -770,9 +771,10 @@ export default function App() {
       {/* MAIN CONTENT AREA */}
       <main className="relative min-h-0 flex-1 overflow-hidden">
         {view === 'admin' && isAdmin && user ? (
-          <div className="touch-scroll h-full overflow-y-auto">
+          <div className="touch-scroll h-full overflow-x-hidden overflow-y-auto">
             <AdminPanel
               adminUid={user.uid}
+              adminEmail={user.email || ''}
               cities={cities}
               buildings={buildings}
               photos={photos}

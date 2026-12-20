@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import type { Building, HistoricalPhoto } from '../types';
 import { cardinalDirectionEs, formatDistance, haversineMeters, type LatLng } from '../lib/geo';
+import { FormattedText } from './FormattedText';
 
 interface BuildingDrawerProps {
   building: Building;
@@ -292,7 +293,7 @@ export const BuildingDrawer: React.FC<BuildingDrawerProps> = ({
           {/* Complete Historical Review */}
           <section className="space-y-1.5">
             <h3 className="font-editorial text-xl font-bold text-ink-900">Reseña histórica</h3>
-            <p className="reading-copy text-base text-ink-700">{building.summary}</p>
+            <FormattedText text={building.summary} className="text-base text-ink-700" />
           </section>
 
           {/* Timeline of Historical Photos */}
@@ -340,7 +341,10 @@ export const BuildingDrawer: React.FC<BuildingDrawerProps> = ({
 
               {activePhoto && (
                 <div className="rounded-2xl border border-paper-300 bg-paper-50 p-3">
-                  <p className="reading-copy text-sm text-ink-700">{activePhoto.description}</p>
+                  <FormattedText
+                    text={activePhoto.description}
+                    className="text-sm text-ink-700"
+                  />
                   <p className="mt-1.5 text-xs text-ink-500">
                     Crédito: <span className="font-medium text-ink-700">{activePhoto.credit}</span>
                   </p>

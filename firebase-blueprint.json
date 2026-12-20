@@ -275,6 +275,27 @@
         "highContrast",
         "updatedAt"
       ]
+    },
+    "UserInvite": {
+      "title": "UserInvite",
+      "description": "Usuario precargado por un administrador con rol asignado previo al primer inicio de sesión.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "maxLength": 320 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "maxLength": 20 },
+        "invitedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": [
+        "email",
+        "displayName",
+        "role",
+        "invitedBy",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -309,6 +330,10 @@
     "/userPreferences/{uid}": {
       "schema": "UserPreferences",
       "description": "Preferencias de tipografía variable y lectura por usuario"
+    },
+    "/userInvites/{emailId}": {
+      "schema": "UserInvite",
+      "description": "Usuarios precargados por email con rol pre-asignado"
     }
   }
 }

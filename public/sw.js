@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'epoca-ar-shell-v4';
+const SHELL_CACHE = 'epoca-ar-shell-v5';
 const TOUR_MEDIA_CACHE = 'epoca-ar-media-v1';
 
 const APP_SHELL_URLS = [
@@ -68,8 +68,12 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Cache-first for historical images & app icons
-  if (url.pathname.startsWith('/images/') || url.pathname.startsWith('/icons/')) {
+  // Cache-first for historical images, app icons, and MediaPipe Selfie assets
+  if (
+    url.pathname.startsWith('/images/') ||
+    url.pathname.startsWith('/icons/') ||
+    url.pathname.startsWith('/mediapipe/')
+  ) {
     event.respondWith(
       caches.match(request).then((cached) => {
         if (cached) return cached;
