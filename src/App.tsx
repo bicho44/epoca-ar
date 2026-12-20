@@ -10,8 +10,6 @@ import {
   ExternalLink,
   Heart,
   LocateFixed,
-  LogIn,
-  LogOut,
   Map as MapIcon,
   MapPin,
   Navigation,
@@ -20,7 +18,7 @@ import {
   Settings,
   ShieldCheck,
   Sparkles,
-  Type,
+  User as UserIcon,
   WifiOff,
   X,
 } from 'lucide-react';
@@ -28,7 +26,7 @@ import { doc, getDoc, onSnapshot, type Unsubscribe } from 'firebase/firestore';
 import { useAuth } from './context/AuthContext';
 import { useCatalogData } from './hooks/useCatalogData';
 import { db, handleFirestoreError, OperationType } from './lib/firebase';
-import { formatDistance, haversineMeters, type LatLng } from './lib/geo';
+import { formatDistance, haversineMeters, parseRoutePolyline, type LatLng } from './lib/geo';
 import { cacheTourOffline } from './lib/offline';
 import type { Building, HistoricalPhoto, LiveSession, Tour } from './types';
 import { HeritageMap } from './components/HeritageMap';
@@ -36,7 +34,7 @@ import { BuildingDrawer } from './components/BuildingDrawer';
 import { ARViewer } from './components/ARViewer';
 import { GuideConsole } from './components/GuideConsole';
 import { AdminPanel } from './components/AdminPanel';
-import { TypographySheet } from './components/TypographySheet';
+import { UserProfileSheet } from './components/UserProfileSheet';
 
 type AppView = 'explore' | 'guide' | 'admin';
 type MobileExploreTab = 'map' | 'guide';
@@ -52,7 +50,6 @@ export default function App() {
     needsExternalBrowser,
     standaloneUrl,
     signInWithGoogle,
-    signOut,
     toggleFavoriteBuilding,
     markBuildingVisited,
   } = useAuth();
@@ -62,10 +59,13 @@ export default function App() {
 
   const [view, setView] = useState<AppView>('explore');
   const [mobileTab, setMobileTab] = useState<MobileExploreTab>('map');
-  const [showTypography, setShowTypography] = useState(false);
+  const [showProfileSheet, setShowProfileSheet] = useState(false);
 
   const [selectedCityId, setSelectedCityId] = useState<string>('');
   const [activeTourId, setActiveTourId] = useState<string | null>(null);
+  const [resolvedRoutesByTourId, setResolvedRoutesByTourId] = useState<
+    Record<string, [number, number][]>
+  >({});
   const [stepByStepMode, setStepByStepMode] = useState(false);
   const [currentStopIdx, setCurrentStopIdx] = useState(0);
 
@@ -190,6 +190,41 @@ export default function App() {
     () => cityTours.find((t) => t.id === activeTourId) || null,
     [cityTours, activeTourId]
   );
+
+  // Ensure any active tour with an old short/estimated polyline resolves real streets via /api/route
+  useEffect(() => {
+    if (!activeTour) return;
+    if (resolvedRoutesByTourId[activeTour.id]) return;
+    const saved = parseRoutePolyline(activeTour.routePolylineJson);
+    if (saved.length >= 15) return;
+
+    const waypoints = activeTour.stopIds
+      .map((id) => buildings.find((b) => b.id === id))
+      .filter((b): b is Building => Boolean(b))
+      .map((b) => ({ lat: b.lat, lng: b.lng }));
+
+    if (waypoints.length < 2) return;
+    let cancelled = false;
+    fetch('/api/route', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ waypoints }),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data?.coordinates?.length >= 2) {
+          setResolvedRoutesByTourId((prev) => ({
+            ...prev,
+            [activeTour.id]: data.coordinates,
+          }));
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTour, buildings, resolvedRoutesByTourId]);
 
   const selectedBuilding: Building | null = useMemo(
     () => buildings.find((b) => b.id === selectedBuildingId) || null,
@@ -666,20 +701,14 @@ export default function App() {
             )}
           </nav>
 
-          {/* Variable Typography Control Trigger (Always 1 tap on mobile & desktop) */}
-          <button
-            type="button"
-            onClick={() => setShowTypography(true)}
-            className="inline-flex h-9 items-center gap-1 rounded-xl border border-paper-300 bg-paper-100 px-2.5 text-xs font-bold text-ink-900 hover:bg-paper-200"
-            title="Configurar tipografía variable, tamaño y contraste"
-            aria-label="Ajustes de tipografía y lectura"
-          >
-            <Type className="h-3.5 w-3.5 text-copper-600" />
-            <span>Aa</span>
-          </button>
-
+          {/* User Profile & Reading Settings Trigger (Typography lives inside User Profile) */}
           {user ? (
-            <div className="flex items-center gap-1.5 rounded-xl border border-paper-300 bg-paper-100 py-1 pl-1.5 pr-1.5">
+            <button
+              type="button"
+              onClick={() => setShowProfileSheet(true)}
+              className="flex h-9 items-center gap-1.5 rounded-xl border border-paper-300 bg-paper-100 pl-1.5 pr-2.5 text-xs font-semibold text-ink-900 transition hover:bg-paper-200"
+              title="Abrir ficha de usuario y tipografía"
+            >
               {user.photoURL ? (
                 <img
                   src={user.photoURL}
@@ -689,27 +718,19 @@ export default function App() {
               ) : (
                 <ShieldCheck className="h-4 w-4 text-copper-600" />
               )}
-              <span className="hidden max-w-[100px] truncate text-xs font-semibold lg:inline">
+              <span className="hidden max-w-[110px] truncate sm:inline">
                 {profile?.displayName || user.displayName}
               </span>
-              <button
-                type="button"
-                onClick={signOut}
-                className="rounded-lg p-1 text-ink-500 hover:bg-paper-200 hover:text-ink-900"
-                title="Cerrar sesión"
-              >
-                <LogOut className="h-3.5 w-3.5" />
-              </button>
-            </div>
+            </button>
           ) : (
             <button
               type="button"
-              onClick={signInWithGoogle}
+              onClick={() => setShowProfileSheet(true)}
               className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-copper-500 bg-paper-50 px-2.5 text-xs font-semibold text-copper-600 hover:bg-copper-100 sm:px-3"
+              title="Abrir ficha de usuario, ingreso con Google y tipografía"
             >
-              <LogIn className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Ingresar con Google</span>
-              <span className="sm:hidden">Ingresar</span>
+              <UserIcon className="h-3.5 w-3.5" />
+              <span>Mi perfil</span>
             </button>
           )}
         </div>
@@ -798,7 +819,6 @@ export default function App() {
                     onOpenAR={(photo, calibratorMode = false) =>
                       setArContext({ building: selectedBuilding, photo, calibratorMode })
                     }
-                    onOpenTypography={() => setShowTypography(true)}
                     onToggleFavorite={() => toggleFavoriteBuilding(selectedBuilding.id)}
                     onMarkVisited={() =>
                       markBuildingVisited(
@@ -832,6 +852,7 @@ export default function App() {
                 city={activeCity}
                 buildings={cityBuildings}
                 activeTour={activeTour}
+                resolvedRoutePoints={activeTour ? resolvedRoutesByTourId[activeTour.id] || null : null}
                 selectedBuildingId={selectedBuildingId}
                 selectedPhoto={selectedPhoto}
                 visitedIds={visitedIds}
@@ -1040,7 +1061,6 @@ export default function App() {
                   onOpenAR={(photo, calibratorMode = false) =>
                     setArContext({ building: selectedBuilding, photo, calibratorMode })
                   }
-                  onOpenTypography={() => setShowTypography(true)}
                   onToggleFavorite={() => toggleFavoriteBuilding(selectedBuilding.id)}
                   onMarkVisited={() =>
                     markBuildingVisited(
@@ -1172,8 +1192,8 @@ export default function App() {
         </div>
       )}
 
-      {/* Variable Typography Control Sheet */}
-      {showTypography && <TypographySheet onClose={() => setShowTypography(false)} />}
+      {/* User Profile Sheet (Identity + Passport + Variable Typography Controls) */}
+      {showProfileSheet && <UserProfileSheet onClose={() => setShowProfileSheet(false)} />}
 
       {/* Full-Screen AR Camera / On-Site Calibrator Overlay */}
       {arContext && (

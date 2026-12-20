@@ -512,6 +512,39 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const existing = tours.find((t) => t.id === id);
 
     let polylineJson = tForm.routePolylineJson;
+    let nextDistanceKm = Number(tForm.distanceKm) || 1;
+    let nextDurationMin = Number(tForm.durationMin) || 30;
+
+    if (parseRoutePolyline(polylineJson).length < 15 && tForm.stopIds.length >= 2) {
+      const waypoints = tForm.stopIds
+        .map((sid) => buildings.find((b) => b.id === sid))
+        .filter((b): b is Building => Boolean(b))
+        .map((b) => ({ lat: b.lat, lng: b.lng }));
+      if (waypoints.length >= 2) {
+        try {
+          const res = await fetch('/api/route', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ waypoints }),
+          });
+          if (res.ok) {
+            const data = (await res.json()) as {
+              coordinates: [number, number][];
+              distanceKm: number;
+              durationMin: number;
+            };
+            if (Array.isArray(data.coordinates) && data.coordinates.length >= 2) {
+              polylineJson = JSON.stringify(data.coordinates);
+              nextDistanceKm = data.distanceKm;
+              nextDurationMin = data.durationMin;
+            }
+          }
+        } catch {
+          // fallback below if routing unreachable
+        }
+      }
+    }
+
     if (parseRoutePolyline(polylineJson).length < 2) {
       const fallback = tForm.stopIds
         .map((sid) => buildings.find((b) => b.id === sid))
@@ -525,8 +558,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       name: tForm.name.trim(),
       description: tForm.description.trim() || 'Recorrido patrimonial curado.',
       difficulty: tForm.difficulty,
-      durationMin: Number(tForm.durationMin) || 30,
-      distanceKm: Number(tForm.distanceKm) || 1,
+      durationMin: nextDurationMin,
+      distanceKm: nextDistanceKm,
       stopIds: tForm.stopIds,
       routePolylineJson: polylineJson,
       isPublished: tForm.isPublished,

@@ -8,6 +8,7 @@ interface HeritageMapProps {
   city: City | null;
   buildings: Building[];
   activeTour: Tour | null;
+  resolvedRoutePoints?: [number, number][] | null;
   selectedBuildingId: string | null;
   selectedPhoto: HistoricalPhoto | null;
   visitedIds: string[];
@@ -20,6 +21,7 @@ export const HeritageMap: React.FC<HeritageMapProps> = ({
   city,
   buildings,
   activeTour,
+  resolvedRoutePoints,
   selectedBuildingId,
   selectedPhoto,
   visitedIds,
@@ -87,29 +89,36 @@ export const HeritageMap: React.FC<HeritageMapProps> = ({
 
     group.clearLayers();
 
-    // 1. Active tour route polyline
+    // 1. Active tour street-following route polyline
     if (activeTour) {
-      const routePts = parseRoutePolyline(activeTour.routePolylineJson);
+      const savedPts = parseRoutePolyline(activeTour.routePolylineJson);
       const fallbackPts: [number, number][] = activeTour.stopIds
         .map((id) => buildings.find((b) => b.id === id))
         .filter((b): b is Building => Boolean(b))
         .map((b) => [b.lat, b.lng]);
 
-      const linePts = routePts.length >= 2 ? routePts : fallbackPts;
+      const linePts =
+        resolvedRoutePoints && resolvedRoutePoints.length >= 2
+          ? resolvedRoutePoints
+          : savedPts.length >= 2
+            ? savedPts
+            : fallbackPts;
+
       if (linePts.length >= 2) {
         L.polyline(linePts, {
-          color: '#231C16',
-          weight: 7,
-          opacity: 0.18,
+          color: '#FFFFFF',
+          weight: 8,
+          opacity: 0.85,
           lineCap: 'round',
+          lineJoin: 'round',
         }).addTo(group);
 
         L.polyline(linePts, {
           color: '#A65D2E',
-          weight: 4,
-          opacity: 0.92,
-          dashArray: '8 6',
+          weight: 4.5,
+          opacity: 0.96,
           lineCap: 'round',
+          lineJoin: 'round',
         }).addTo(group);
       }
     }
@@ -237,7 +246,7 @@ export const HeritageMap: React.FC<HeritageMapProps> = ({
         .bindTooltip(`Guía: ${liveSession.guideName}`, { direction: 'top', permanent: true })
         .addTo(group);
     }
-  }, [buildings, activeTour, selectedBuildingId, selectedPhoto, visitedIds, userLocation, liveSession, onSelectBuilding]);
+  }, [buildings, activeTour, resolvedRoutePoints, selectedBuildingId, selectedPhoto, visitedIds, userLocation, liveSession, onSelectBuilding]);
 
   useEffect(() => {
     const map = mapRef.current;
