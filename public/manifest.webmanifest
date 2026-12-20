@@ -1,0 +1,25 @@
+{
+  "name": "Época AR — Turismo Patrimonial",
+  "short_name": "Época AR",
+  "description": "Descubrí edificios históricos en su versión de época con Realidad Aumentada, mapas interactivos y recorridos guiados.",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#F6F1E7",
+  "theme_color": "#231C16",
+  "lang": "es-AR",
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

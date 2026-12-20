@@ -1,0 +1,283 @@
+{
+  "entities": {
+    "City": {
+      "title": "City",
+      "description": "Ciudad patrimonial configurada para recorridos y edificios históricos.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 100 },
+        "province": { "type": "string", "maxLength": 100 },
+        "country": { "type": "string", "maxLength": 100 },
+        "description": { "type": "string", "maxLength": 600 },
+        "centerLat": { "type": "number" },
+        "centerLng": { "type": "number" },
+        "defaultZoom": { "type": "number" },
+        "isPublished": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": [
+        "name",
+        "province",
+        "country",
+        "description",
+        "centerLat",
+        "centerLng",
+        "defaultZoom",
+        "isPublished",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Building": {
+      "title": "Building",
+      "description": "Edificio o sitio histórico con ficha patrimonial y coordenadas GPS.",
+      "type": "object",
+      "properties": {
+        "cityId": { "type": "string", "maxLength": 80 },
+        "name": { "type": "string", "maxLength": 140 },
+        "address": { "type": "string", "maxLength": 200 },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "yearBuilt": { "type": "number" },
+        "architect": { "type": "string", "maxLength": 140 },
+        "style": { "type": "string", "maxLength": 100 },
+        "summary": { "type": "string", "maxLength": 2000 },
+        "curiosities": { "type": "array", "items": { "type": "string", "maxLength": 300 } },
+        "tags": { "type": "array", "items": { "type": "string", "maxLength": 50 } },
+        "coverPhotoUrl": { "type": "string", "maxLength": 500000 },
+        "isPublished": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": [
+        "cityId",
+        "name",
+        "address",
+        "lat",
+        "lng",
+        "yearBuilt",
+        "architect",
+        "style",
+        "summary",
+        "curiosities",
+        "tags",
+        "coverPhotoUrl",
+        "isPublished",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "HistoricalPhoto": {
+      "title": "HistoricalPhoto",
+      "description": "Fotografía de época vinculada a un edificio histórico con calibración de perspectiva AR.",
+      "type": "object",
+      "properties": {
+        "buildingId": { "type": "string", "maxLength": 80 },
+        "cityId": { "type": "string", "maxLength": 80 },
+        "title": { "type": "string", "maxLength": 140 },
+        "year": { "type": "number" },
+        "eraLabel": { "type": "string", "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "credit": { "type": "string", "maxLength": 200 },
+        "imageUrl": { "type": "string", "maxLength": 650000 },
+        "vantageLat": { "type": "number" },
+        "vantageLng": { "type": "number" },
+        "targetLat": { "type": "number" },
+        "targetLng": { "type": "number" },
+        "azimuthDeg": { "type": "number" },
+        "pitchDeg": { "type": "number" },
+        "rollDeg": { "type": "number" },
+        "fovDeg": { "type": "number" },
+        "scale": { "type": "number" },
+        "offsetX": { "type": "number" },
+        "offsetY": { "type": "number" },
+        "perspectiveSkewX": { "type": "number" },
+        "perspectiveSkewY": { "type": "number" },
+        "guidePreset": { "type": "string", "maxLength": 40 },
+        "order": { "type": "number" },
+        "isPublished": { "type": "boolean" },
+        "calibratedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": [
+        "buildingId",
+        "cityId",
+        "title",
+        "year",
+        "eraLabel",
+        "description",
+        "credit",
+        "imageUrl",
+        "vantageLat",
+        "vantageLng",
+        "targetLat",
+        "targetLng",
+        "azimuthDeg",
+        "pitchDeg",
+        "rollDeg",
+        "fovDeg",
+        "scale",
+        "offsetX",
+        "offsetY",
+        "perspectiveSkewX",
+        "perspectiveSkewY",
+        "guidePreset",
+        "order",
+        "isPublished",
+        "calibratedBy",
+        "updatedAt"
+      ]
+    },
+    "Tour": {
+      "title": "Tour",
+      "description": "Recorrido turístico curado con paradas ordenadas y ruta peatonal cacheada.",
+      "type": "object",
+      "properties": {
+        "cityId": { "type": "string", "maxLength": 80 },
+        "name": { "type": "string", "maxLength": 140 },
+        "description": { "type": "string", "maxLength": 1200 },
+        "difficulty": { "type": "string", "maxLength": 30 },
+        "durationMin": { "type": "number" },
+        "distanceKm": { "type": "number" },
+        "stopIds": { "type": "array", "items": { "type": "string", "maxLength": 80 } },
+        "routePolylineJson": { "type": "string", "maxLength": 100000 },
+        "isPublished": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": [
+        "cityId",
+        "name",
+        "description",
+        "difficulty",
+        "durationMin",
+        "distanceKm",
+        "stopIds",
+        "routePolylineJson",
+        "isPublished",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LiveSession": {
+      "title": "LiveSession",
+      "description": "Sesión en tiempo real de un Tour en vivo conducido por un guía humano.",
+      "type": "object",
+      "properties": {
+        "sessionCode": { "type": "string", "maxLength": 10, "pattern": "^[A-Z0-9]{6,10}$" },
+        "tourId": { "type": "string", "maxLength": 80 },
+        "cityId": { "type": "string", "maxLength": 80 },
+        "tourName": { "type": "string", "maxLength": 140 },
+        "guideUid": { "type": "string", "maxLength": 128 },
+        "guideName": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "maxLength": 20 },
+        "activeStopId": { "type": "string", "maxLength": 80 },
+        "activePhotoId": { "type": "string", "maxLength": 80 },
+        "shareGuideLocation": { "type": "boolean" },
+        "guideLat": { "type": "number" },
+        "guideLng": { "type": "number" },
+        "announcement": { "type": "string", "maxLength": 300 },
+        "announcementAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": [
+        "sessionCode",
+        "tourId",
+        "cityId",
+        "tourName",
+        "guideUid",
+        "guideName",
+        "status",
+        "activeStopId",
+        "activePhotoId",
+        "shareGuideLocation",
+        "guideLat",
+        "guideLng",
+        "announcement",
+        "announcementAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Perfil y rol de usuario (usuario, guia, admin).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 200 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "role": { "type": "string", "maxLength": 20 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "photoURL",
+        "role",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserProgress": {
+      "title": "UserProgress",
+      "description": "Progreso de paradas visitadas y edificios favoritos de un usuario.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "favoriteBuildingIds": { "type": "array", "items": { "type": "string", "maxLength": 80 } },
+        "visitedBuildingIds": { "type": "array", "items": { "type": "string", "maxLength": 80 } },
+        "completedTourIds": { "type": "array", "items": { "type": "string", "maxLength": 80 } },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": [
+        "ownerId",
+        "favoriteBuildingIds",
+        "visitedBuildingIds",
+        "completedTourIds",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/cities/{cityId}": {
+      "schema": "City",
+      "description": "Ciudades patrimoniales disponibles"
+    },
+    "/buildings/{buildingId}": {
+      "schema": "Building",
+      "description": "Edificios y sitios históricos geolocalizados"
+    },
+    "/historicalPhotos/{photoId}": {
+      "schema": "HistoricalPhoto",
+      "description": "Fotografías de época con parámetros de calibración AR"
+    },
+    "/tours/{tourId}": {
+      "schema": "Tour",
+      "description": "Recorridos turísticos con paradas ordenadas y geometría peatonal"
+    },
+    "/liveSessions/{sessionCode}": {
+      "schema": "LiveSession",
+      "description": "Sesiones activas de tours guiados en vivo"
+    },
+    "/users/{uid}": {
+      "schema": "UserProfile",
+      "description": "Cuentas de usuarios y roles asignados"
+    },
+    "/userProgress/{uid}": {
+      "schema": "UserProgress",
+      "description": "Favoritos y paradas visitadas por usuario"
+    }
+  }
+}
