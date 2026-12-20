@@ -18,3 +18,4 @@ bun.lock
 .profile
 .gitconfig
 bicho44/
+.cache/

@@ -20,6 +20,12 @@ interface SelfieModeProps {
   onSelectPhoto: (photo: HistoricalPhoto) => void;
 }
 
+interface StoredMask {
+  data: Float32Array;
+  w: number;
+  h: number;
+}
+
 function detectBackgroundTone(img: HTMLImageElement): Exclude<VintageTone, 'auto'> {
   try {
     const c = document.createElement('canvas');
@@ -55,15 +61,32 @@ function detectBackgroundTone(img: HTMLImageElement): Exclude<VintageTone, 'auto
 function getToneCssFilter(tone: Exclude<VintageTone, 'auto'>): string {
   switch (tone) {
     case 'silver1940':
-      return 'grayscale(98%) sepia(14%) contrast(1.12) brightness(0.96)';
+      return 'grayscale(96%) sepia(14%) contrast(1.1) brightness(0.97)';
     case 'sepia1935':
-      return 'grayscale(85%) sepia(42%) contrast(1.06) brightness(0.95)';
+      return 'grayscale(82%) sepia(42%) contrast(1.06) brightness(0.96)';
     case 'kodachrome58':
       return 'sepia(18%) saturate(0.82) contrast(1.08) brightness(0.97)';
     case 'natural':
     default:
       return 'none';
   }
+}
+
+function describeCameraError(err: unknown): string {
+  const name = (err as { name?: string })?.name || '';
+  if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+    return 'Permiso de cámara bloqueado. Habilitá el acceso a la cámara en el navegador y tocá "Reintentar cámara".';
+  }
+  if (name === 'NotReadableError' || name === 'AbortError' || name === 'TrackStartError') {
+    return 'La cámara estaba ocupada por otra pestaña o app. Tocá "Reintentar cámara".';
+  }
+  if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+    return 'No detectamos una cámara activa en este equipo. Podés subir una selfie desde tu galería.';
+  }
+  if (name === 'SecurityError') {
+    return 'El navegador requiere conexión segura (HTTPS) y abrir el sitio en Chrome o Safari.';
+  }
+  return 'No pudimos encender la cámara automáticamente. Tocá "Reintentar cámara" o elegí una foto de tu galería.';
 }
 
 export const SelfieMode: React.FC<SelfieModeProps> = ({
@@ -74,20 +97,39 @@ export const SelfieMode: React.FC<SelfieModeProps> = ({
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
   const bgImgRef = useRef<HTMLImageElement | null>(null);
   const uploadedImgRef = useRef<HTMLImageElement | null>(null);
 
-  // Offscreen canvases for clean soft-mask compositing
+  // Offscreen canvases for fast mobile-safe compositing
   const personCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const maskCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const lastLiveMaskRef = useRef<StoredMask | null>(null);
+  const uploadedMaskRef = useRef<StoredMask | null>(null);
+  const lastSegWallMsRef = useRef<number>(0);
+  const lastSegTsRef = useRef<number>(0);
+  const segFailStreakRef = useRef<number>(0);
+
   const segmenterRef = useRef<{
     segmentForVideo: (
       video: HTMLVideoElement,
       timestampMs: number
-    ) => { confidenceMasks?: Array<{ getAsFloat32Array: () => Float32Array; width: number; height: number }>; close?: () => void };
-    segment: (
-      image: HTMLImageElement
-    ) => { confidenceMasks?: Array<{ getAsFloat32Array: () => Float32Array; width: number; height: number }>; close?: () => void };
+    ) => {
+      confidenceMasks?: Array<{
+        getAsFloat32Array: () => Float32Array;
+        width: number;
+        height: number;
+      }>;
+      close?: () => void;
+    };
+    segment: (image: HTMLImageElement) => {
+      confidenceMasks?: Array<{
+        getAsFloat32Array: () => Float32Array;
+        width: number;
+        height: number;
+      }>;
+      close?: () => void;
+    };
     setOptions: (opts: { runningMode: 'VIDEO' | 'IMAGE' }) => Promise<void>;
     close: () => void;
   } | null>(null);
@@ -95,14 +137,16 @@ export const SelfieMode: React.FC<SelfieModeProps> = ({
 
   const [engineState, setEngineState] = useState<'loading' | 'ready' | 'fallback'>('loading');
   const [cameraState, setCameraState] = useState<'starting' | 'live' | 'upload-needed'>('starting');
+  const [cameraErrorMsg, setCameraErrorMsg] = useState<string>('');
+  const [cameraRetryNonce, setCameraRetryNonce] = useState(0);
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
   const [mirrored, setMirrored] = useState(true);
   const [showProportionGuide, setShowProportionGuide] = useState(true);
 
   // Proportion & vintage tone controls
-  const [personScale, setPersonScale] = useState(0.72);
-  const [personX, setPersonX] = useState(0); // -0.45 .. 0.45 of canvas width
-  const [personY, setPersonY] = useState(0.06); // vertical nudge relative to bottom edge
+  const [personScale, setPersonScale] = useState(0.74);
+  const [personX, setPersonX] = useState(0);
+  const [personY, setPersonY] = useState(0.04);
   const [bgZoom, setBgZoom] = useState(1.02);
   const [toneMode, setToneMode] = useState<VintageTone>('auto');
   const [detectedTone, setDetectedTone] = useState<Exclude<VintageTone, 'auto'>>('sepia1935');
@@ -113,13 +157,14 @@ export const SelfieMode: React.FC<SelfieModeProps> = ({
     null
   );
 
-  // Mutable ref to pass latest UI state into requestAnimationFrame without restarting loop
+  // Mutable ref so rAF loop reads latest UI sliders without restarting
   const paramsRef = useRef({
     personScale,
     personX,
     personY,
     bgZoom,
     mirrored,
+    facingMode,
     effectiveTone: detectedTone as Exclude<VintageTone, 'auto'>,
   });
   paramsRef.current = {
@@ -128,12 +173,34 @@ export const SelfieMode: React.FC<SelfieModeProps> = ({
     personY,
     bgZoom,
     mirrored,
+    facingMode,
     effectiveTone: toneMode === 'auto' ? detectedTone : toneMode,
   };
 
   const showNotice = useCallback((msg: string) => {
     setToast(msg);
     setTimeout(() => setToast((prev) => (prev === msg ? null : prev)), 3200);
+  }, []);
+
+  const stopCameraStream = useCallback(() => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => {
+        try {
+          t.stop();
+        } catch {
+          // ignore
+        }
+      });
+      streamRef.current = null;
+    }
+    if (videoRef.current) {
+      try {
+        videoRef.current.pause();
+        videoRef.current.srcObject = null;
+      } catch {
+        // ignore
+      }
+    }
   }, []);
 
   // Load historical backdrop image & auto-detect archival film tone
@@ -147,36 +214,36 @@ export const SelfieMode: React.FC<SelfieModeProps> = ({
     img.src = activePhoto.imageUrl;
   }, [activePhoto.imageUrl]);
 
-  // Initialize MediaPipe Selfie Segmenter locally (zero cloud cost!)
+  // Initialize MediaPipe Selfie Segmenter on CPU WASM (zero WebGL crashes on mobile!)
   useEffect(() => {
     let disposed = false;
 
     async function initSegmenter() {
       setEngineState('loading');
+      segFailStreakRef.current = 0;
       try {
         const visionMod = await import('@mediapipe/tasks-vision');
+        if (disposed) return;
         const fileset = await visionMod.FilesetResolver.forVisionTasks('/mediapipe');
+        if (disposed) return;
 
-        const createWithDelegate = async (delegate: 'GPU' | 'CPU') =>
-          visionMod.ImageSegmenter.createFromOptions(fileset, {
-            baseOptions: {
-              modelAssetPath: '/mediapipe/selfie_segmenter.tflite',
-              delegate,
-            },
-            runningMode: 'VIDEO',
-            outputCategoryMask: false,
-            outputConfidenceMasks: true,
-          });
-
-        let seg;
-        try {
-          seg = await createWithDelegate('GPU');
-        } catch {
-          seg = await createWithDelegate('CPU');
-        }
+        // CPU delegate runs MediaPipe 244KB selfie_segmenter fast via WASM without risking mobile WebGL context crashes
+        const seg = await visionMod.ImageSegmenter.createFromOptions(fileset, {
+          baseOptions: {
+            modelAssetPath: '/mediapipe/selfie_segmenter.tflite',
+            delegate: 'CPU',
+          },
+          runningMode: 'VIDEO',
+          outputCategoryMask: false,
+          outputConfidenceMasks: true,
+        });
 
         if (disposed) {
-          seg.close();
+          try {
+            seg.close();
+          } catch {
+            // ignore
+          }
           return;
         }
         segmenterRef.current = seg as unknown as typeof segmenterRef.current;
@@ -192,62 +259,144 @@ export const SelfieMode: React.FC<SelfieModeProps> = ({
 
     return () => {
       disposed = true;
-      segmenterRef.current?.close();
+      try {
+        segmenterRef.current?.close();
+      } catch {
+        // ignore
+      }
       segmenterRef.current = null;
+      lastLiveMaskRef.current = null;
     };
   }, []);
 
-  // Start camera stream (front selfie by default, switchable to rear)
+  // Start selfie camera with mobile-safe delay, progressive constraint fallbacks & explicit metadata wait
   useEffect(() => {
-    let stream: MediaStream | null = null;
     let active = true;
+    lastLiveMaskRef.current = null;
 
     async function startCam() {
+      stopCameraStream();
+      setCameraErrorMsg('');
+
       if (!navigator.mediaDevices?.getUserMedia) {
-        if (active) setCameraState('upload-needed');
+        if (active) {
+          setCameraErrorMsg(
+            'Este navegador no habilita acceso a la cámara. Probá abrir el enlace en Chrome o Safari, o subí una selfie.'
+          );
+          setCameraState('upload-needed');
+        }
         return;
       }
+
       setCameraState('starting');
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({
+
+      // Short breathing room so Android/iOS camera HAL finishes releasing any prior track
+      await new Promise((r) => setTimeout(r, 180));
+      if (!active) return;
+
+      const attempts: MediaStreamConstraints[] = [
+        {
           video: {
             facingMode: { ideal: facingMode },
-            width: { ideal: 1280 },
-            height: { ideal: 960 },
+            width: { ideal: 640 },
+            height: { ideal: 480 },
           },
           audio: false,
+        },
+        {
+          video: { facingMode },
+          audio: false,
+        },
+        {
+          video: true,
+          audio: false,
+        },
+      ];
+
+      let acquired: MediaStream | null = null;
+      let lastErr: unknown = null;
+
+      for (let i = 0; i < attempts.length; i += 1) {
+        if (!active) return;
+        try {
+          acquired = await navigator.mediaDevices.getUserMedia(attempts[i]);
+          break;
+        } catch (err) {
+          lastErr = err;
+          const errName = (err as { name?: string })?.name || '';
+          if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
+            break;
+          }
+          if (i < attempts.length - 1) {
+            await new Promise((r) => setTimeout(r, 420));
+          }
+        }
+      }
+
+      if (!active) {
+        acquired?.getTracks().forEach((t) => t.stop());
+        return;
+      }
+
+      if (!acquired) {
+        setCameraErrorMsg(describeCameraError(lastErr));
+        setCameraState('upload-needed');
+        return;
+      }
+
+      streamRef.current = acquired;
+      const video = videoRef.current;
+      if (video) {
+        video.muted = true;
+        video.playsInline = true;
+        video.setAttribute('playsinline', 'true');
+        video.setAttribute('webkit-playsinline', 'true');
+        video.srcObject = acquired;
+
+        await new Promise<void>((resolve) => {
+          let done = false;
+          const finish = () => {
+            if (!done) {
+              done = true;
+              resolve();
+            }
+          };
+          const timer = window.setTimeout(finish, 2500);
+          const onReady = () => {
+            window.clearTimeout(timer);
+            finish();
+          };
+          if (video.readyState >= 2 && video.videoWidth > 0) {
+            onReady();
+          } else {
+            video.addEventListener('loadeddata', onReady, { once: true });
+            video.addEventListener('loadedmetadata', onReady, { once: true });
+          }
+          video.play().catch(() => {});
         });
-        if (!active) {
-          stream.getTracks().forEach((t) => t.stop());
-          return;
-        }
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          await videoRef.current.play().catch(() => {});
-        }
+
+        await video.play().catch(() => {});
+      }
+
+      if (active) {
         setCameraState('live');
-      } catch {
-        if (active) setCameraState('upload-needed');
       }
     }
 
     startCam();
+
     return () => {
       active = false;
-      if (stream) {
-        stream.getTracks().forEach((t) => t.stop());
-      }
+      stopCameraStream();
     };
-  }, [facingMode]);
+  }, [facingMode, cameraRetryNonce, stopCameraStream]);
 
-  // Draw one composited frame (shared between live rAF loop and static uploaded selfie)
+  // Draw one composited frame (shared between live rAF loop, fallback soft portrait, and postcard export)
   const renderCompositeFrame = useCallback(
     (
       outCanvas: HTMLCanvasElement,
       source: HTMLVideoElement | HTMLImageElement | null,
-      maskFloat: Float32Array | null,
-      maskW: number,
-      maskH: number,
+      mask: StoredMask | null,
       includeStamp = false
     ) => {
       const ctx = outCanvas.getContext('2d');
@@ -270,12 +419,18 @@ export const SelfieMode: React.FC<SelfieModeProps> = ({
         ctx.fillRect(0, 0, w, h);
       }
 
-      // 2. Segmented Tourist Foreground aligned proportionally to ground/horizon
+      // 2. Tourist Foreground (AI cutout when mask exists, or smooth soft-oval portrait while loading/fallback)
       if (source) {
-        const sw = source instanceof HTMLVideoElement ? source.videoWidth : source.naturalWidth;
-        const sh = source instanceof HTMLVideoElement ? source.videoHeight : source.naturalHeight;
+        const rawW = source instanceof HTMLVideoElement ? source.videoWidth : source.naturalWidth;
+        const rawH = source instanceof HTMLVideoElement ? source.videoHeight : source.naturalHeight;
 
-        if (sw > 0 && sh > 0) {
+        if (rawW > 0 && rawH > 0) {
+          // Downscale offscreen working canvas on live frames for smooth mobile FPS
+          const maxSide = includeStamp ? 960 : 480;
+          const downRatio = Math.min(1, maxSide / Math.max(rawW, rawH));
+          const sw = Math.max(1, Math.round(rawW * downRatio));
+          const sh = Math.max(1, Math.round(rawH * downRatio));
+
           if (!personCanvasRef.current) personCanvasRef.current = document.createElement('canvas');
           const pCanvas = personCanvasRef.current;
           if (pCanvas.width !== sw || pCanvas.height !== sh) {
@@ -284,32 +439,47 @@ export const SelfieMode: React.FC<SelfieModeProps> = ({
           }
           const pCtx = pCanvas.getContext('2d');
           if (pCtx) {
+            const shouldMirror =
+              p.mirrored && p.facingMode === 'user' && source instanceof HTMLVideoElement;
+
             pCtx.clearRect(0, 0, sw, sh);
             pCtx.save();
-            pCtx.filter = getToneCssFilter(p.effectiveTone);
-            if (p.mirrored && source instanceof HTMLVideoElement) {
+            if ('filter' in pCtx) {
+              pCtx.filter = getToneCssFilter(p.effectiveTone);
+            }
+            if (shouldMirror) {
               pCtx.translate(sw, 0);
               pCtx.scale(-1, 1);
             }
             pCtx.drawImage(source, 0, 0, sw, sh);
             pCtx.restore();
 
-            // Apply soft feathered person confidence mask
-            if (maskFloat && maskW > 0 && maskH > 0) {
+            // Subtle archival tint wash (helps Safari iOS where ctx.filter can be ignored)
+            if (p.effectiveTone === 'sepia1935' || p.effectiveTone === 'silver1940') {
+              pCtx.save();
+              pCtx.globalCompositeOperation = 'source-atop';
+              pCtx.fillStyle =
+                p.effectiveTone === 'sepia1935'
+                  ? 'rgba(112, 74, 34, 0.22)'
+                  : 'rgba(60, 56, 50, 0.18)';
+              pCtx.fillRect(0, 0, sw, sh);
+              pCtx.restore();
+            }
+
+            if (mask && mask.w > 0 && mask.h > 0) {
               if (!maskCanvasRef.current) maskCanvasRef.current = document.createElement('canvas');
               const mCanvas = maskCanvasRef.current;
-              if (mCanvas.width !== maskW || mCanvas.height !== maskH) {
-                mCanvas.width = maskW;
-                mCanvas.height = maskH;
+              if (mCanvas.width !== mask.w || mCanvas.height !== mask.h) {
+                mCanvas.width = mask.w;
+                mCanvas.height = mask.h;
               }
               const mCtx = mCanvas.getContext('2d');
               if (mCtx) {
-                const imgData = mCtx.createImageData(maskW, maskH);
+                const imgData = mCtx.createImageData(mask.w, mask.h);
                 const buf = imgData.data;
-                for (let i = 0; i < maskFloat.length; i += 1) {
-                  const raw = maskFloat[i];
-                  // Smoothstep edge feathering for natural hair/shoulders
-                  const t = Math.max(0, Math.min(1, (raw - 0.32) / 0.38));
+                const arr = mask.data;
+                for (let i = 0; i < arr.length; i += 1) {
+                  const t = Math.max(0, Math.min(1, (arr[i] - 0.34) / 0.36));
                   const alpha = Math.round(t * t * (3 - 2 * t) * 255);
                   const j = i * 4;
                   buf[j] = 255;
@@ -321,14 +491,32 @@ export const SelfieMode: React.FC<SelfieModeProps> = ({
 
                 pCtx.save();
                 pCtx.globalCompositeOperation = 'destination-in';
-                pCtx.filter = 'blur(1.5px)';
-                if (p.mirrored && source instanceof HTMLVideoElement) {
+                pCtx.imageSmoothingEnabled = true;
+                if (shouldMirror) {
                   pCtx.translate(sw, 0);
                   pCtx.scale(-1, 1);
                 }
                 pCtx.drawImage(mCanvas, 0, 0, sw, sh);
                 pCtx.restore();
               }
+            } else {
+              // While AI model finishes loading (or in fallback mode), blend softly with a feathered portrait mask
+              pCtx.save();
+              pCtx.globalCompositeOperation = 'destination-in';
+              const grad = pCtx.createRadialGradient(
+                sw * 0.5,
+                sh * 0.52,
+                Math.min(sw, sh) * 0.22,
+                sw * 0.5,
+                sh * 0.52,
+                Math.min(sw, sh) * 0.52
+              );
+              grad.addColorStop(0, 'rgba(255,255,255,1)');
+              grad.addColorStop(0.75, 'rgba(255,255,255,0.92)');
+              grad.addColorStop(1, 'rgba(255,255,255,0)');
+              pCtx.fillStyle = grad;
+              pCtx.fillRect(0, 0, sw, sh);
+              pCtx.restore();
             }
 
             // Place person proportionally onto scene (anchored cleanly near lower foreground)
@@ -339,10 +527,9 @@ export const SelfieMode: React.FC<SelfieModeProps> = ({
             const dy = h - drawH + p.personY * h;
 
             ctx.save();
-            // Subtle warm shadow behind shoulders for visual depth
-            ctx.shadowColor = 'rgba(20, 14, 9, 0.35)';
-            ctx.shadowBlur = 18;
-            ctx.shadowOffsetY = 6;
+            ctx.shadowColor = 'rgba(20, 14, 9, 0.32)';
+            ctx.shadowBlur = 16;
+            ctx.shadowOffsetY = 5;
             ctx.drawImage(pCanvas, dx, dy, drawW, drawH);
             ctx.restore();
           }
@@ -372,66 +559,78 @@ export const SelfieMode: React.FC<SelfieModeProps> = ({
     [building.name, activePhoto.year, activePhoto.eraLabel]
   );
 
-  // Store last static uploaded mask so dragging/scaling an uploaded selfie stays instant at 60fps
-  const uploadedMaskRef = useRef<{ data: Float32Array; w: number; h: number } | null>(null);
-
-  // Real-time render loop
+  // Real-time mobile-friendly render loop (always draws camera; throttles AI segmentation cleanly)
   useEffect(() => {
     let rafId = 0;
+    let cancelled = false;
     let lastVideoTime = -1;
+    let switchingMode = false;
 
-    const tick = async () => {
+    const tick = () => {
+      if (cancelled) return;
       const canvas = canvasRef.current;
       const video = videoRef.current;
       const seg = segmenterRef.current;
 
       if (canvas) {
         if (hasUploadedSelfie && uploadedImgRef.current) {
-          renderCompositeFrame(
-            canvas,
-            uploadedImgRef.current,
-            uploadedMaskRef.current?.data || null,
-            uploadedMaskRef.current?.w || 0,
-            uploadedMaskRef.current?.h || 0
-          );
+          renderCompositeFrame(canvas, uploadedImgRef.current, uploadedMaskRef.current);
         } else if (
           cameraState === 'live' &&
           video &&
           video.readyState >= 2 &&
           video.videoWidth > 0
         ) {
-          let maskData: Float32Array | null = null;
-          let maskW = 0;
-          let maskH = 0;
+          const nowMs = performance.now();
 
-          if (seg && engineState === 'ready') {
+          if (
+            seg &&
+            engineState === 'ready' &&
+            !switchingMode &&
+            nowMs - lastSegWallMsRef.current >= 75 &&
+            video.currentTime !== lastVideoTime
+          ) {
             if (segmenterModeRef.current !== 'VIDEO') {
-              await seg.setOptions({ runningMode: 'VIDEO' }).catch(() => {});
-              segmenterModeRef.current = 'VIDEO';
-            }
-            if (video.currentTime !== lastVideoTime) {
+              switchingMode = true;
+              seg
+                .setOptions({ runningMode: 'VIDEO' })
+                .then(() => {
+                  segmenterModeRef.current = 'VIDEO';
+                })
+                .catch(() => {})
+                .finally(() => {
+                  switchingMode = false;
+                });
+            } else {
               lastVideoTime = video.currentTime;
+              lastSegWallMsRef.current = nowMs;
+              const segTs = Math.max(lastSegTsRef.current + 1, Math.round(nowMs));
+              lastSegTsRef.current = segTs;
               try {
-                const res = seg.segmentForVideo(video, performance.now());
+                const res = seg.segmentForVideo(video, segTs);
                 const cm = res.confidenceMasks?.[0];
                 if (cm) {
-                  maskData = new Float32Array(cm.getAsFloat32Array());
-                  maskW = cm.width;
-                  maskH = cm.height;
+                  lastLiveMaskRef.current = {
+                    data: new Float32Array(cm.getAsFloat32Array()),
+                    w: cm.width,
+                    h: cm.height,
+                  };
+                  segFailStreakRef.current = 0;
                 }
                 res.close?.();
               } catch {
-                // ignore single frame error
+                segFailStreakRef.current += 1;
+                if (segFailStreakRef.current >= 4) {
+                  setEngineState('fallback');
+                }
               }
             }
           }
 
-          if (maskData || engineState !== 'ready') {
-            renderCompositeFrame(canvas, video, maskData, maskW, maskH);
-          }
+          // ALWAYS draw the live camera (with latest AI mask if available, or soft portrait fade while loading)
+          renderCompositeFrame(canvas, video, lastLiveMaskRef.current);
         } else {
-          // Backdrop-only preview while awaiting camera or gallery upload
-          renderCompositeFrame(canvas, null, null, 0, 0);
+          renderCompositeFrame(canvas, null, null);
         }
       }
 
@@ -439,10 +638,13 @@ export const SelfieMode: React.FC<SelfieModeProps> = ({
     };
 
     rafId = window.requestAnimationFrame(tick);
-    return () => window.cancelAnimationFrame(rafId);
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(rafId);
+    };
   }, [cameraState, engineState, hasUploadedSelfie, renderCompositeFrame]);
 
-  // Handle uploading a gallery selfie (works great on desktop AND mobile!)
+  // Handle uploading a gallery selfie (works on desktop AND mobile)
   const handleUploadSelfie = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -511,35 +713,11 @@ export const SelfieMode: React.FC<SelfieModeProps> = ({
       exportCanvas.height = 1350;
 
       if (hasUploadedSelfie && uploadedImgRef.current) {
-        renderCompositeFrame(
-          exportCanvas,
-          uploadedImgRef.current,
-          uploadedMaskRef.current?.data || null,
-          uploadedMaskRef.current?.w || 0,
-          uploadedMaskRef.current?.h || 0,
-          true
-        );
+        renderCompositeFrame(exportCanvas, uploadedImgRef.current, uploadedMaskRef.current, true);
       } else if (cameraState === 'live' && videoRef.current && videoRef.current.videoWidth > 0) {
-        let maskData: Float32Array | null = null;
-        let maskW = 0;
-        let maskH = 0;
-        if (segmenterRef.current && engineState === 'ready') {
-          if (segmenterModeRef.current !== 'VIDEO') {
-            await segmenterRef.current.setOptions({ runningMode: 'VIDEO' }).catch(() => {});
-            segmenterModeRef.current = 'VIDEO';
-          }
-          const res = segmenterRef.current.segmentForVideo(videoRef.current, performance.now());
-          const cm = res.confidenceMasks?.[0];
-          if (cm) {
-            maskData = new Float32Array(cm.getAsFloat32Array());
-            maskW = cm.width;
-            maskH = cm.height;
-          }
-          res.close?.();
-        }
-        renderCompositeFrame(exportCanvas, videoRef.current, maskData, maskW, maskH, true);
+        renderCompositeFrame(exportCanvas, videoRef.current, lastLiveMaskRef.current, true);
       } else {
-        renderCompositeFrame(exportCanvas, null, null, 0, 0, true);
+        renderCompositeFrame(exportCanvas, null, null, true);
       }
 
       const dataUrl = exportCanvas.toDataURL('image/png');
@@ -561,10 +739,25 @@ export const SelfieMode: React.FC<SelfieModeProps> = ({
     { id: 'natural', label: 'Color' },
   ];
 
+  const statusBadgeText =
+    cameraState === 'starting'
+      ? 'Encendiendo cámara selfie...'
+      : engineState === 'loading'
+        ? 'Cámara activa · Preparando recorte IA...'
+        : engineState === 'ready'
+          ? 'Recorte en vivo activo · Arrastrá para acomodarte'
+          : 'Cámara en vivo · Modo retrato suave';
+
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-black text-paper-50">
-      {/* Hidden source video for live MediaPipe segmentation */}
-      <video ref={videoRef} playsInline muted autoPlay className="hidden" />
+      {/* Rendered (non-display:none) source video so iOS Safari & Android Chrome always decode live frames */}
+      <video
+        ref={videoRef}
+        playsInline
+        muted
+        autoPlay
+        className="pointer-events-none fixed left-0 top-0 h-[2px] w-[2px] opacity-[0.001]"
+      />
 
       {/* Interactive Selfie Compositor Stage */}
       <div
@@ -588,7 +781,6 @@ export const SelfieMode: React.FC<SelfieModeProps> = ({
             className="pointer-events-none absolute inset-0 h-full w-full"
             preserveAspectRatio="xMidYMid meet"
           >
-            {/* Suggested horizon / sidewalk ground line */}
             <line
               x1="24"
               y1="285"
@@ -599,7 +791,6 @@ export const SelfieMode: React.FC<SelfieModeProps> = ({
               strokeDasharray="6 6"
               strokeOpacity="0.65"
             />
-            {/* Suggested human upper-body proportion silhouette */}
             <g
               stroke="#F5E6D3"
               strokeWidth="1.8"
@@ -617,11 +808,7 @@ export const SelfieMode: React.FC<SelfieModeProps> = ({
         <div className="pointer-events-none absolute left-3 right-3 top-2 flex flex-wrap items-center justify-between gap-2">
           <span className="inline-flex items-center gap-1.5 rounded-full bg-black/65 px-3 py-1 text-[11px] font-semibold text-paper-50 backdrop-blur">
             <Sparkles className="h-3.5 w-3.5 text-copper-400" />
-            {engineState === 'loading'
-              ? 'Preparando recorte en vivo...'
-              : engineState === 'ready'
-                ? 'Recorte en vivo activo · Arrastrá para acomodarte'
-                : 'Modo superposición básica'}
+            {statusBadgeText}
           </span>
 
           {hasUploadedSelfie && (
@@ -631,6 +818,7 @@ export const SelfieMode: React.FC<SelfieModeProps> = ({
                 setHasUploadedSelfie(false);
                 uploadedImgRef.current = null;
                 uploadedMaskRef.current = null;
+                setCameraRetryNonce((n) => n + 1);
               }}
               className="pointer-events-auto rounded-full bg-copper-500 px-3 py-1 text-[11px] font-bold text-paper-50 shadow"
             >
@@ -639,24 +827,36 @@ export const SelfieMode: React.FC<SelfieModeProps> = ({
           )}
         </div>
 
-        {/* Camera unavailable helper */}
+        {/* Camera unavailable helper with direct retry + gallery fallback */}
         {cameraState === 'upload-needed' && !hasUploadedSelfie && (
-          <div className="absolute inset-x-6 top-1/2 -translate-y-1/2 rounded-2xl border border-white/15 bg-black/75 p-4 text-center backdrop-blur">
+          <div className="absolute inset-x-4 top-1/2 mx-auto max-w-sm -translate-y-1/2 rounded-2xl border border-white/15 bg-black/80 p-4 text-center backdrop-blur">
             <p className="font-editorial text-lg font-bold text-paper-50">
-              Cámara no disponible en este equipo
+              No se pudo encender la cámara
             </p>
             <p className="mt-1 text-xs text-paper-200">
-              Podés subir una foto o selfie de tu galería para integrarte automáticamente dentro de{' '}
-              <strong>
-                {building.name} ({activePhoto.year})
-              </strong>
-              .
+              {cameraErrorMsg ||
+                `Podés reintentar encender tu cámara selfie o elegir una foto de tu galería para integrarte dentro de ${building.name} (${activePhoto.year}).`}
             </p>
-            <label className="mt-3 inline-flex cursor-pointer items-center gap-2 rounded-xl bg-copper-500 px-4 py-2 text-xs font-bold text-paper-50 hover:bg-copper-600">
-              <Upload className="h-4 w-4" />
-              Elegir foto / selfie
-              <input type="file" accept="image/*" onChange={handleUploadSelfie} className="hidden" />
-            </label>
+            <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => setCameraRetryNonce((n) => n + 1)}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-copper-500 px-3.5 py-2 text-xs font-bold text-paper-50 hover:bg-copper-600"
+              >
+                <Camera className="h-4 w-4" />
+                Reintentar cámara
+              </button>
+              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-white/25 bg-white/10 px-3.5 py-2 text-xs font-bold text-paper-50 hover:bg-white/20">
+                <Upload className="h-4 w-4" />
+                Elegir de galería
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={handleUploadSelfie}
+                  className="hidden"
+                />
+              </label>
+            </div>
           </div>
         )}
 
@@ -781,15 +981,20 @@ export const SelfieMode: React.FC<SelfieModeProps> = ({
               title="Subir selfie desde galería"
             >
               <Upload className="h-4 w-4" />
-              <input type="file" accept="image/*" onChange={handleUploadSelfie} className="hidden" />
+              <input
+                type="file"
+                accept="image/*"
+                onChange={handleUploadSelfie}
+                className="hidden"
+              />
             </label>
 
             <button
               type="button"
               onClick={() => {
-                setPersonScale(0.72);
+                setPersonScale(0.74);
                 setPersonX(0);
-                setPersonY(0.06);
+                setPersonY(0.04);
                 setBgZoom(1.02);
               }}
               className="rounded-xl bg-white/10 p-2 text-paper-200 hover:bg-white/20"
@@ -804,9 +1009,12 @@ export const SelfieMode: React.FC<SelfieModeProps> = ({
             onClick={captureSelfiePostcard}
             className="inline-flex items-center gap-1.5 rounded-xl bg-copper-500 px-3.5 py-2 text-xs font-bold text-paper-50 shadow hover:bg-copper-600"
           >
-            <Camera className="h-4 w-4" />
-            <Download className="h-3.5 w-3.5" />
-            Sacar Selfie
+            {cameraState === 'live' && !hasUploadedSelfie ? (
+              <Camera className="h-4 w-4" />
+            ) : (
+              <Download className="h-4 w-4" />
+            )}
+            <span>Guardar selfie</span>
           </button>
         </div>
       </div>

@@ -258,8 +258,14 @@ const distDir = path.join(__dirname, 'dist');
 app.use(
   express.static(distDir, {
     setHeaders(res, filePath) {
-      if (filePath.endsWith('sw.js') || filePath.endsWith('manifest.webmanifest')) {
-        res.setHeader('Cache-Control', 'no-cache');
+      if (
+        filePath.endsWith('sw.js') ||
+        filePath.endsWith('manifest.webmanifest') ||
+        filePath.endsWith('index.html')
+      ) {
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      } else if (filePath.includes(`${path.sep}mediapipe${path.sep}`)) {
+        res.setHeader('Cache-Control', 'public, max-age=86400');
       }
     },
   })
@@ -268,6 +274,7 @@ app.use(
 app.get('*', (_req, res) => {
   const indexFile = path.join(distDir, 'index.html');
   if (fs.existsSync(indexFile)) {
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     res.sendFile(indexFile);
   } else {
     res.status(503).send('Build not found. Run npm run build first.');

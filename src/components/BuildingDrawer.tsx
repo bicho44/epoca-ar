@@ -26,7 +26,11 @@ interface BuildingDrawerProps {
   isVisited: boolean;
   isAdmin: boolean;
   onSelectPhoto: (photo: HistoricalPhoto) => void;
-  onOpenAR: (photo: HistoricalPhoto, calibratorMode?: boolean) => void;
+  onOpenAR: (
+    photo: HistoricalPhoto,
+    calibratorMode?: boolean,
+    initialMode?: 'facade' | 'selfie'
+  ) => void;
   onToggleFavorite: () => void;
   onMarkVisited: () => void;
   onClose: () => void;
@@ -395,20 +399,31 @@ export const BuildingDrawer: React.FC<BuildingDrawerProps> = ({
       >
         <div className="flex flex-wrap items-center gap-2">
           {activePhoto && (
-            <button
-              type="button"
-              onClick={() => onOpenAR(activePhoto, false)}
-              className="flex min-w-[165px] flex-1 items-center justify-center gap-2 rounded-2xl bg-ink-900 px-4 py-2.5 text-sm font-bold text-paper-50 shadow hover:bg-ink-700 active:scale-[0.99]"
-            >
-              <Camera className="h-4 w-4 text-copper-400" />
-              <span>Ver {activePhoto.year} en AR</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => onOpenAR(activePhoto, false, 'facade')}
+                className="flex min-w-[130px] flex-1 items-center justify-center gap-1.5 rounded-2xl bg-ink-900 px-3.5 py-2.5 text-xs font-bold text-paper-50 shadow hover:bg-ink-700 active:scale-[0.99] sm:text-sm"
+              >
+                <Camera className="h-4 w-4 shrink-0 text-copper-400" />
+                <span className="truncate">Ver {activePhoto.year} AR</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenAR(activePhoto, false, 'selfie')}
+                className="inline-flex items-center justify-center gap-1.5 rounded-2xl bg-copper-500 px-3.5 py-2.5 text-xs font-bold text-paper-50 shadow hover:bg-copper-600 active:scale-[0.99] sm:text-sm"
+                title="Sacarte una selfie con esta foto antigua de fondo"
+              >
+                <Sparkles className="h-4 w-4 shrink-0" />
+                <span>Selfie</span>
+              </button>
+            </>
           )}
 
           <button
             type="button"
             onClick={onMarkVisited}
-            className={`inline-flex items-center justify-center gap-1.5 rounded-2xl px-3.5 py-2.5 text-xs font-bold transition ${
+            className={`inline-flex items-center justify-center gap-1.5 rounded-2xl px-3 py-2.5 text-xs font-bold transition ${
               isVisited
                 ? 'bg-pine-100 text-pine-700'
                 : 'border border-pine-600 bg-white text-pine-700 hover:bg-pine-100/60'
@@ -421,7 +436,7 @@ export const BuildingDrawer: React.FC<BuildingDrawerProps> = ({
           {isAdmin && activePhoto && (
             <button
               type="button"
-              onClick={() => onOpenAR(activePhoto, true)}
+              onClick={() => onOpenAR(activePhoto, true, 'facade')}
               className="inline-flex items-center justify-center gap-1 rounded-2xl border border-copper-500 bg-copper-100/50 px-3 py-2.5 text-xs font-bold text-copper-600 hover:bg-copper-100"
               title="Calibrar perspectiva en campo"
             >

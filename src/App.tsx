@@ -78,6 +78,7 @@ export default function App() {
     building: Building;
     photo: HistoricalPhoto;
     calibratorMode: boolean;
+    initialMode?: 'facade' | 'selfie';
   } | null>(null);
 
   // Tourist GPS & Bariloche simulator
@@ -818,8 +819,13 @@ export default function App() {
                     isVisited={visitedIds.includes(selectedBuilding.id)}
                     isAdmin={isAdmin}
                     onSelectPhoto={(p) => setSelectedPhotoId(p.id)}
-                    onOpenAR={(photo, calibratorMode = false) =>
-                      setArContext({ building: selectedBuilding, photo, calibratorMode })
+                    onOpenAR={(photo, calibratorMode = false, initialMode = 'facade') =>
+                      setArContext({
+                        building: selectedBuilding,
+                        photo,
+                        calibratorMode,
+                        initialMode,
+                      })
                     }
                     onToggleFavorite={() => toggleFavoriteBuilding(selectedBuilding.id)}
                     onMarkVisited={() =>
@@ -1060,8 +1066,13 @@ export default function App() {
                   isVisited={visitedIds.includes(selectedBuilding.id)}
                   isAdmin={isAdmin}
                   onSelectPhoto={(p) => setSelectedPhotoId(p.id)}
-                  onOpenAR={(photo, calibratorMode = false) =>
-                    setArContext({ building: selectedBuilding, photo, calibratorMode })
+                  onOpenAR={(photo, calibratorMode = false, initialMode = 'facade') =>
+                    setArContext({
+                      building: selectedBuilding,
+                      photo,
+                      calibratorMode,
+                      initialMode,
+                    })
                   }
                   onToggleFavorite={() => toggleFavoriteBuilding(selectedBuilding.id)}
                   onMarkVisited={() =>
@@ -1128,7 +1139,7 @@ export default function App() {
           }`}
         >
           <Radio className="h-5 w-5" />
-          <span>{isGuide ? 'Guía Vivo' : 'En Vivo'}</span>
+          <span>{isGuide ? 'Guía Vivo' : 'Tour Guiado'}</span>
         </button>
 
         {isAdmin && (
@@ -1155,7 +1166,7 @@ export default function App() {
             <div className="flex items-start justify-between">
               <div>
                 <p className="text-xs font-semibold uppercase tracking-widest text-pine-700">
-                  Acompañando el tour
+                  Opcional · Solo grupos con guía
                 </p>
                 <h2 className="font-editorial text-2xl font-bold text-ink-900">
                   Unirme a un Tour en Vivo
@@ -1170,8 +1181,8 @@ export default function App() {
               </button>
             </div>
             <p className="reading-copy text-xs text-ink-600">
-              Ingresá el código de 6 caracteres que te compartió el guía (o escaneá su QR directo con
-              la cámara del teléfono).
+              Si estás acompañando a un guía presencial, ingresá su código de 6 caracteres (o
+              escaneá su QR). Para recorrer por tu cuenta o usar la cámara AR no necesitás código.
             </p>
             <input
               type="text"
@@ -1206,6 +1217,7 @@ export default function App() {
           userLocation={userLocation}
           calibratorMode={arContext.calibratorMode}
           calibratorUid={user?.uid}
+          initialMode={arContext.initialMode}
           onClose={() => setArContext(null)}
           onCalibrated={() => notify('Calibración AR actualizada')}
         />

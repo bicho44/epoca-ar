@@ -33,6 +33,7 @@ interface ARViewerProps {
   userLocation: LatLng | null;
   calibratorMode?: boolean;
   calibratorUid?: string;
+  initialMode?: 'facade' | 'selfie';
   onClose: () => void;
   onCalibrated?: () => void;
 }
@@ -48,10 +49,14 @@ export const ARViewer: React.FC<ARViewerProps> = ({
   userLocation,
   calibratorMode = false,
   calibratorUid,
+  initialMode = 'facade',
   onClose,
   onCalibrated,
 }) => {
-  const [cameraMode, setCameraMode] = useState<'facade' | 'selfie'>('facade');
+  const [cameraMode, setCameraMode] = useState<'facade' | 'selfie'>(
+    calibratorMode ? 'facade' : initialMode
+  );
+  const [switchingCamera, setSwitchingCamera] = useState(false);
   const [activePhoto, setActivePhoto] = useState<HistoricalPhoto>(initialPhoto);
   const [compareMode, setCompareMode] = useState<'fade' | 'curtain'>('fade');
   const [opacity, setOpacity] = useState(0.68);
@@ -62,6 +67,8 @@ export const ARViewer: React.FC<ARViewerProps> = ({
 
   // Camera state
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const rearStreamRef = useRef<MediaStream | null>(null);
+  const switchTimerRef = useRef<number | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [cameraStatus, setCameraStatus] = useState<'starting' | 'live' | 'simulated'>('starting');
 
@@ -118,10 +125,56 @@ export const ARViewer: React.FC<ARViewerProps> = ({
     setTimeout(() => setToast((prev) => (prev === msg ? null : prev)), 3200);
   }, []);
 
+  const stopRearCamera = useCallback(() => {
+    if (rearStreamRef.current) {
+      rearStreamRef.current.getTracks().forEach((t) => {
+        try {
+          t.stop();
+        } catch {
+          // ignore
+        }
+      });
+      rearStreamRef.current = null;
+    }
+    if (videoRef.current) {
+      try {
+        videoRef.current.pause();
+        videoRef.current.srcObject = null;
+      } catch {
+        // ignore
+      }
+    }
+  }, []);
+
+  const handleSwitchCameraMode = useCallback(
+    (nextMode: 'facade' | 'selfie') => {
+      if (nextMode === cameraMode || switchingCamera) return;
+      stopRearCamera();
+      setSwitchingCamera(true);
+      setCameraMode(nextMode);
+      if (switchTimerRef.current !== null) {
+        window.clearTimeout(switchTimerRef.current);
+      }
+      switchTimerRef.current = window.setTimeout(() => {
+        setSwitchingCamera(false);
+        switchTimerRef.current = null;
+      }, 280);
+    },
+    [cameraMode, switchingCamera, stopRearCamera]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (switchTimerRef.current !== null) {
+        window.clearTimeout(switchTimerRef.current);
+      }
+      stopRearCamera();
+    };
+  }, [stopRearCamera]);
+
   // Start rear camera only when in Fachada AR mode (release cleanly for Selfie front camera)
   useEffect(() => {
-    if (cameraMode !== 'facade') return;
-    let stream: MediaStream | null = null;
+    if (cameraMode !== 'facade' || switchingCamera) return;
     let active = true;
 
     async function startCamera() {
@@ -129,37 +182,56 @@ export const ARViewer: React.FC<ARViewerProps> = ({
         if (active) setCameraStatus('simulated');
         return;
       }
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({
+      setCameraStatus('starting');
+      const attempts: MediaStreamConstraints[] = [
+        {
           video: {
             facingMode: { ideal: 'environment' },
-            width: { ideal: 1920 },
-            height: { ideal: 1080 },
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
           },
           audio: false,
-        });
-        if (!active) {
-          stream.getTracks().forEach((t) => t.stop());
-          return;
+        },
+        { video: { facingMode: 'environment' }, audio: false },
+        { video: true, audio: false },
+      ];
+
+      let stream: MediaStream | null = null;
+      for (let i = 0; i < attempts.length; i += 1) {
+        if (!active) return;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia(attempts[i]);
+          break;
+        } catch {
+          if (i < attempts.length - 1) {
+            await new Promise((r) => setTimeout(r, 320));
+          }
         }
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          await videoRef.current.play().catch(() => {});
-        }
-        setCameraStatus('live');
-      } catch {
-        if (active) setCameraStatus('simulated');
       }
+
+      if (!active) {
+        stream?.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      if (!stream) {
+        setCameraStatus('simulated');
+        return;
+      }
+
+      rearStreamRef.current = stream;
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+        await videoRef.current.play().catch(() => {});
+      }
+      setCameraStatus('live');
     }
 
     startCamera();
     return () => {
       active = false;
-      if (stream) {
-        stream.getTracks().forEach((t) => t.stop());
-      }
+      stopRearCamera();
     };
-  }, [cameraMode]);
+  }, [cameraMode, switchingCamera, stopRearCamera]);
 
   // Check iOS DeviceOrientation permission requirement and attach listener
   const attachOrientationListener = useCallback(() => {
@@ -479,7 +551,8 @@ export const ARViewer: React.FC<ARViewerProps> = ({
           <div className="mx-auto flex w-full max-w-xs rounded-2xl border border-white/15 bg-black/55 p-1 text-xs backdrop-blur">
             <button
               type="button"
-              onClick={() => setCameraMode('facade')}
+              disabled={switchingCamera}
+              onClick={() => handleSwitchCameraMode('facade')}
               className={`flex-1 rounded-xl px-3 py-1.5 font-semibold transition ${
                 cameraMode === 'facade'
                   ? 'bg-copper-500 text-paper-50 shadow'
@@ -490,7 +563,8 @@ export const ARViewer: React.FC<ARViewerProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setCameraMode('selfie')}
+              disabled={switchingCamera}
+              onClick={() => handleSwitchCameraMode('selfie')}
               className={`flex-1 rounded-xl px-3 py-1.5 font-semibold transition ${
                 cameraMode === 'selfie'
                   ? 'bg-copper-500 text-paper-50 shadow'
@@ -503,7 +577,11 @@ export const ARViewer: React.FC<ARViewerProps> = ({
         )}
       </div>
 
-      {cameraMode === 'selfie' && !calibratorMode ? (
+      {switchingCamera ? (
+        <div className="flex flex-1 items-center justify-center bg-ink-900 text-sm font-semibold text-paper-200">
+          Cambiando de cámara...
+        </div>
+      ) : cameraMode === 'selfie' && !calibratorMode ? (
         <SelfieMode
           building={building}
           photos={photos}

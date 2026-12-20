@@ -1,9 +1,14 @@
 export function registerServiceWorker(): void {
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => {
-      navigator.serviceWorker.register('/sw.js').catch((err) => {
-        console.warn('Service worker registration skipped:', err);
-      });
+      navigator.serviceWorker
+        .register('/sw.js')
+        .then((reg) => {
+          reg.update().catch(() => {});
+        })
+        .catch((err) => {
+          console.warn('Service worker registration skipped:', err);
+        });
     });
   }
 }
@@ -18,7 +23,7 @@ export async function cacheTourOffline(
 
   try {
     if ('caches' in window) {
-      const cache = await caches.open('epoca-ar-media-v1');
+      const cache = await caches.open('epoca-ar-media-v2');
       let cachedCount = 0;
       await Promise.all(
         uniqueUrls.map(async (url) => {

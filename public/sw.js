@@ -1,5 +1,5 @@
-const SHELL_CACHE = 'epoca-ar-shell-v5';
-const TOUR_MEDIA_CACHE = 'epoca-ar-media-v1';
+const SHELL_CACHE = 'epoca-ar-shell-v6';
+const TOUR_MEDIA_CACHE = 'epoca-ar-media-v2';
 
 const APP_SHELL_URLS = [
   '/',
@@ -10,19 +10,26 @@ const APP_SHELL_URLS = [
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(SHELL_CACHE).then((cache) => cache.addAll(APP_SHELL_URLS)).then(() => self.skipWaiting())
+    caches
+      .open(SHELL_CACHE)
+      .then((cache) => cache.addAll(APP_SHELL_URLS))
+      .catch(() => {})
+      .then(() => self.skipWaiting())
   );
 });
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(
-        keys
-          .filter((key) => key !== SHELL_CACHE && key !== TOUR_MEDIA_CACHE)
-          .map((key) => caches.delete(key))
+    caches
+      .keys()
+      .then((keys) =>
+        Promise.all(
+          keys
+            .filter((key) => key !== SHELL_CACHE && key !== TOUR_MEDIA_CACHE)
+            .map((key) => caches.delete(key))
+        )
       )
-    ).then(() => self.clients.claim())
+      .then(() => self.clients.claim())
   );
 });
 
@@ -35,7 +42,7 @@ self.addEventListener('message', (event) => {
           urls.map(async (url) => {
             const res = await fetch(url, { mode: 'cors' }).catch(() => fetch(url));
             if (res && res.ok) {
-              await cache.put(url, res.clone());
+              await cache.put(url, res.clone()).catch(() => {});
             }
           })
         );
@@ -58,9 +65,10 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(request.url);
 
-  // Never intercept Firebase/Firestore/Auth or API calls
+  // Never intercept API, MediaPipe large WASM/TFLite files, or Firebase/Auth hosts
   if (
     url.pathname.startsWith('/api/') ||
+    url.pathname.startsWith('/mediapipe/') ||
     url.hostname.includes('googleapis.com') ||
     url.hostname.includes('firebaseapp.com') ||
     url.hostname.includes('firebaseio.com')
@@ -68,19 +76,18 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Cache-first for historical images, app icons, and MediaPipe Selfie assets
-  if (
-    url.pathname.startsWith('/images/') ||
-    url.pathname.startsWith('/icons/') ||
-    url.pathname.startsWith('/mediapipe/')
-  ) {
+  // Cache-first for historical images and app icons
+  if (url.pathname.startsWith('/images/') || url.pathname.startsWith('/icons/')) {
     event.respondWith(
       caches.match(request).then((cached) => {
         if (cached) return cached;
         return fetch(request).then((response) => {
           if (response && response.ok) {
             const copy = response.clone();
-            caches.open(TOUR_MEDIA_CACHE).then((cache) => cache.put(request, copy));
+            caches
+              .open(TOUR_MEDIA_CACHE)
+              .then((cache) => cache.put(request, copy))
+              .catch(() => {});
           }
           return response;
         });
@@ -94,13 +101,20 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       fetch(request)
         .then((response) => {
-          if (response && response.ok) {
+          if (response && response.ok && response.status === 200) {
             const copy = response.clone();
-            caches.open(SHELL_CACHE).then((cache) => cache.put(request, copy));
+            caches
+              .open(SHELL_CACHE)
+              .then((cache) => cache.put(request, copy))
+              .catch(() => {});
           }
           return response;
         })
-        .catch(() => caches.match(request).then((cached) => cached || caches.match('/')))
+        .catch(() =>
+          caches
+            .match(request)
+            .then((cached) => cached || (request.mode === 'navigate' ? caches.match('/') : undefined))
+        )
     );
   }
 });
