@@ -248,6 +248,33 @@
         "completedTourIds",
         "updatedAt"
       ]
+    },
+    "UserPreferences": {
+      "title": "UserPreferences",
+      "description": "Preferencias de tipografía variable, lectura y contraste exterior por usuario.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "fontScale": { "type": "number" },
+        "fontWeight": { "type": "number" },
+        "fontSoftness": { "type": "number" },
+        "lineHeight": { "type": "number" },
+        "letterSpacing": { "type": "number" },
+        "fontMode": { "type": "string", "maxLength": 20 },
+        "highContrast": { "type": "boolean" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": [
+        "ownerId",
+        "fontScale",
+        "fontWeight",
+        "fontSoftness",
+        "lineHeight",
+        "letterSpacing",
+        "fontMode",
+        "highContrast",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -278,6 +305,10 @@
     "/userProgress/{uid}": {
       "schema": "UserProgress",
       "description": "Favoritos y paradas visitadas por usuario"
+    },
+    "/userPreferences/{uid}": {
+      "schema": "UserPreferences",
+      "description": "Preferencias de tipografía variable y lectura por usuario"
     }
   }
 }

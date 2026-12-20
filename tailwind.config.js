@@ -5,16 +5,17 @@ export default {
     extend: {
       colors: {
         paper: {
-          50: '#FCF9F3',
-          100: '#F6F1E7',
-          200: '#EFE6D5',
-          300: '#DFD4C1',
+          50: 'var(--color-paper-50)',
+          100: 'var(--color-paper-100)',
+          200: 'var(--color-paper-200)',
+          300: 'var(--color-paper-300)',
         },
         ink: {
-          900: '#231C16',
-          700: '#453A30',
-          500: '#6B5E50',
-          400: '#8F8070',
+          900: 'var(--color-ink-900)',
+          700: 'var(--color-ink-700)',
+          600: 'var(--color-ink-600)',
+          500: 'var(--color-ink-500)',
+          400: 'var(--color-ink-400)',
         },
         copper: {
           500: '#A65D2E',
@@ -29,7 +30,7 @@ export default {
         },
       },
       fontFamily: {
-        serif: ['"Cormorant Garamond"', 'Georgia', 'serif'],
+        serif: ['"Fraunces"', 'Georgia', 'serif'],
         sans: ['"Plus Jakarta Sans"', 'system-ui', 'sans-serif'],
         mono: ['"JetBrains Mono"', 'monospace'],
       },

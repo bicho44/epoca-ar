@@ -4,6 +4,23 @@ export type GuidePreset = 'tower' | 'cathedral' | 'facade' | 'street' | 'pier' |
 
 export type TourDifficulty = 'facil' | 'moderada' | 'exigente';
 
+export type FontMode = 'editorial' | 'sans' | 'serif';
+
+export interface TypographyPrefs {
+  fontScale: number;
+  fontWeight: number;
+  fontSoftness: number;
+  lineHeight: number;
+  letterSpacing: number;
+  fontMode: FontMode;
+  highContrast: boolean;
+}
+
+export interface UserPreferences extends TypographyPrefs {
+  ownerId: string;
+  updatedAt: string;
+}
+
 export interface City {
   id: string;
   name: string;

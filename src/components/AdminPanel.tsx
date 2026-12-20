@@ -730,8 +730,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 Ciudad
                 <select
                   value={bForm.cityId}
+                  disabled={Boolean(editingBuildingId)}
                   onChange={(e) => setBForm({ ...bForm, cityId: e.target.value })}
-                  className="w-full rounded-xl border border-paper-300 bg-paper-100 px-3 py-2 text-sm font-normal"
+                  className="w-full rounded-xl border border-paper-300 bg-paper-100 px-3 py-2 text-sm font-normal disabled:opacity-60"
                 >
                   {cities.map((c) => (
                     <option key={c.id} value={c.id}>
@@ -974,6 +975,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 Edificio asociado
                 <select
                   value={pForm.buildingId}
+                  disabled={Boolean(editingPhotoId)}
                   onChange={(e) => {
                     const b = buildings.find((item) => item.id === e.target.value);
                     setPForm((prev) => ({
@@ -983,7 +985,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       targetLng: b?.lng ?? prev.targetLng,
                     }));
                   }}
-                  className="w-full rounded-xl border border-paper-300 bg-paper-100 px-3 py-2 text-sm font-normal"
+                  className="w-full rounded-xl border border-paper-300 bg-paper-100 px-3 py-2 text-sm font-normal disabled:opacity-60"
                 >
                   {buildings.map((b) => (
                     <option key={b.id} value={b.id}>
@@ -1295,8 +1297,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 Ciudad
                 <select
                   value={tForm.cityId}
+                  disabled={Boolean(editingTourId)}
                   onChange={(e) => setTForm({ ...tForm, cityId: e.target.value })}
-                  className="w-full rounded-xl border border-paper-300 bg-paper-100 px-3 py-2 text-sm font-normal"
+                  className="w-full rounded-xl border border-paper-300 bg-paper-100 px-3 py-2 text-sm font-normal disabled:opacity-60"
                 >
                   {cities.map((c) => (
                     <option key={c.id} value={c.id}>

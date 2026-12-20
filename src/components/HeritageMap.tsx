@@ -56,7 +56,13 @@ export const HeritageMap: React.FC<HeritageMapProps> = ({
     layerGroupRef.current = L.layerGroup().addTo(map);
     mapRef.current = map;
 
+    const ro = new ResizeObserver(() => {
+      map.invalidateSize({ animate: false });
+    });
+    ro.observe(containerRef.current);
+
     return () => {
+      ro.disconnect();
       map.remove();
       mapRef.current = null;
       layerGroupRef.current = null;

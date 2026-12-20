@@ -2,30 +2,117 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  /* Per-user variable typography axes (controlled dynamically by TypographyContext) */
+  --typo-scale: 1;
+  --typo-weight: 450;
+  --typo-heading-weight: 680;
+  --typo-soft: 45;
+  --typo-leading: 1.62;
+  --typo-tracking: 0em;
+
+  /* Editorial warm stone & parchment theme tokens */
+  --color-paper-50: #fcf9f3;
+  --color-paper-100: #f6f1e7;
+  --color-paper-200: #efe6d5;
+  --color-paper-300: #dfd4c1;
+  --color-ink-900: #231c16;
+  --color-ink-700: #453a30;
+  --color-ink-600: #574a3e;
+  --color-ink-500: #6b5e50;
+  --color-ink-400: #8f8070;
+
+  --font-display: 'Fraunces', Georgia, serif;
+  --font-body: 'Plus Jakarta Sans', system-ui, sans-serif;
+}
+
+/* High-contrast outdoor sunlight theme */
+:root[data-contrast='high'] {
+  --color-paper-50: #ffffff;
+  --color-paper-100: #fbf8f1;
+  --color-paper-200: #efe8da;
+  --color-paper-300: #b8aa95;
+  --color-ink-900: #110d0a;
+  --color-ink-700: #241c15;
+  --color-ink-600: #2f251c;
+  --color-ink-500: #3d3228;
+  --color-ink-400: #554739;
+}
+
+/* User-selectable font family modes */
+:root[data-font-mode='sans'] {
+  --font-display: 'Plus Jakarta Sans', system-ui, sans-serif;
+  --font-body: 'Plus Jakarta Sans', system-ui, sans-serif;
+}
+
+:root[data-font-mode='serif'] {
+  --font-display: 'Fraunces', Georgia, serif;
+  --font-body: 'Fraunces', Georgia, serif;
+}
+
 @layer base {
-  html,
+  html {
+    font-size: calc(16px * var(--typo-scale));
+    height: 100%;
+    -webkit-text-size-adjust: 100%;
+  }
+
   body,
   #root {
     height: 100%;
+    min-height: 100dvh;
   }
 
   body {
-    font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
-    background-color: #f6f1e7;
-    color: #231c16;
+    font-family: var(--font-body);
+    font-weight: var(--typo-weight);
+    font-variation-settings: 'wght' var(--typo-weight);
+    letter-spacing: var(--typo-tracking);
+    background-color: var(--color-paper-100);
+    color: var(--color-ink-900);
+    overflow-x: hidden;
   }
 
   h1,
   h2,
   h3,
   .font-editorial {
-    font-family: 'Cormorant Garamond', Georgia, serif;
+    font-family: var(--font-display);
+    font-weight: var(--typo-heading-weight);
+    font-variation-settings:
+      'wght' var(--typo-heading-weight),
+      'opsz' 48,
+      'SOFT' var(--typo-soft);
   }
+}
+
+/* Fluid reading copy helper for historical summaries, captions, and curiosities */
+.reading-copy {
+  font-family: var(--font-body);
+  font-weight: var(--typo-weight);
+  font-variation-settings:
+    'wght' var(--typo-weight),
+    'opsz' 18,
+    'SOFT' var(--typo-soft);
+  line-height: var(--typo-leading);
+  letter-spacing: var(--typo-tracking);
+  overflow-wrap: break-word;
+  word-break: break-word;
+}
+
+/* Smooth mobile scrolling helpers */
+.touch-scroll {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+}
+
+.safe-bottom {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
 }
 
 /* Editorial archival Leaflet tweaks */
 .leaflet-container {
-  font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
+  font-family: var(--font-body);
   background-color: #ebe3d3;
   z-index: 1;
 }
@@ -35,16 +122,16 @@
 }
 
 .leaflet-popup-content-wrapper {
-  background: #fcf9f3;
-  color: #231c16;
-  border: 1px solid #dfd4c1;
+  background: var(--color-paper-50);
+  color: var(--color-ink-900);
+  border: 1px solid var(--color-paper-300);
   border-radius: 14px;
   box-shadow: 0 12px 28px -10px rgba(35, 28, 22, 0.22);
 }
 
 .leaflet-popup-tip {
-  background: #fcf9f3;
-  border: 1px solid #dfd4c1;
+  background: var(--color-paper-50);
+  border: 1px solid var(--color-paper-300);
 }
 
 @keyframes pulseRing {
@@ -74,8 +161,8 @@ input[type='range'].editorial-range {
 input[type='range'].editorial-range::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 20px;
-  height: 20px;
+  width: 22px;
+  height: 22px;
   border-radius: 999px;
   background: #c88a4b;
   border: 2px solid #fcf9f3;
@@ -86,7 +173,7 @@ input[type='range'].editorial-range::-webkit-slider-thumb {
 input[type='range'].light-range {
   -webkit-appearance: none;
   appearance: none;
-  background: #dfd4c1;
+  background: var(--color-paper-300);
   height: 6px;
   border-radius: 999px;
 }
@@ -94,10 +181,11 @@ input[type='range'].light-range {
 input[type='range'].light-range::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 18px;
-  height: 18px;
+  width: 22px;
+  height: 22px;
   border-radius: 999px;
   background: #a65d2e;
   border: 2px solid #fcf9f3;
+  box-shadow: 0 2px 6px rgba(35, 28, 22, 0.25);
   cursor: pointer;
 }

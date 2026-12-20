@@ -1,59 +1,63 @@
 rules_version = '2';
 
 // Assumed Data Model:
-// - Collection cities (ID: slug) -> fields: name (string <=100), province (string <=100), country (string <=100),
-//   description (string <=600), centerLat (number -90..90), centerLng (number -180..180), defaultZoom (number 3..20),
-//   isPublished (bool), createdBy (string <=128, immutable), createdAt (string <=64, immutable), updatedAt (string <=64).
-// - Collection buildings (ID: slug) -> fields: cityId (string <=80), name (string <=140), address (string <=200),
-//   lat (number -90..90), lng (number -180..180), yearBuilt (number 1500..2100), architect (string <=140),
-//   style (string <=100), summary (string <=2000), curiosities (list <=15), tags (list <=15),
-//   coverPhotoUrl (string <=500000, https/local/data-image), isPublished (bool), createdBy (immutable),
+// - Collection cities (ID: slug) -> fields: name (<=100), province (<=100), country (<=100),
+//   description (<=600), centerLat (-90..90), centerLng (-180..180), defaultZoom (3..20),
+//   isPublished (bool), createdBy (<=128, immutable), createdAt (<=64, immutable), updatedAt (<=64).
+// - Collection buildings (ID: slug) -> fields: cityId (<=80, immutable on update), name (<=140), address (<=200),
+//   lat (-90..90), lng (-180..180), yearBuilt (1500..2100), architect (<=140), style (<=100), summary (<=2000),
+//   curiosities (string list <=15, joined <=4515), tags (string list <=15, joined <=765),
+//   coverPhotoUrl (<=500000, https/local/data-image), isPublished (bool), createdBy (immutable),
 //   createdAt (immutable), updatedAt.
-// - Collection historicalPhotos (ID: slug) -> fields: buildingId (string <=80, must belong to cityId), cityId (string <=80),
-//   title (string <=140), year (number 1800..2100), eraLabel (string <=80), description (string <=1000), credit (string <=200),
-//   imageUrl (string <=650000, https/local/data-image), vantageLat/vantageLng/targetLat/targetLng (valid coords),
+// - Collection historicalPhotos (ID: slug) -> fields: buildingId (<=80, immutable on update, belongs to cityId),
+//   cityId (<=80, immutable on update), title (<=140), year (1800..2100), eraLabel (<=80), description (<=1000),
+//   credit (<=200), imageUrl (<=650000, https/local/data-image), vantageLat/vantageLng/targetLat/targetLng,
 //   azimuthDeg (0..360), pitchDeg (-45..45), rollDeg (-45..45), fovDeg (20..120), scale (0.2..4), offsetX (-1..1),
 //   offsetY (-1..1), perspectiveSkewX (-45..45), perspectiveSkewY (-45..45), guidePreset (enum), order (0..500),
-//   isPublished (bool), calibratedBy (string <=128), updatedAt (string <=64).
-// - Collection tours (ID: slug) -> fields: cityId (string <=80), name (string <=140), description (string <=1200),
-//   difficulty (enum: facil|moderada|exigente), durationMin (1..1440), distanceKm (0..500),
-//   stopIds (unique list 1..50), routePolylineJson (string <=100000), isPublished (bool),
-//   createdBy (immutable), createdAt (immutable), updatedAt (string <=64).
+//   isPublished (bool), calibratedBy (<=128), updatedAt (<=64).
+// - Collection tours (ID: slug) -> fields: cityId (<=80, immutable on update), name (<=140), description (<=1200),
+//   difficulty (facil|moderada|exigente), durationMin (1..1440), distanceKm (0..500),
+//   stopIds (unique non-empty string list 1..50, joined <=4050), routePolylineJson (<=100000), isPublished (bool),
+//   createdBy (immutable), createdAt (immutable), updatedAt (<=64).
 // - Collection liveSessions (ID: sessionCode 6..10 uppercase alphanumeric) -> fields: sessionCode (immutable),
-//   tourId (immutable, verified via get()), cityId (immutable, matches tour.cityId), tourName (immutable, <=140),
-//   guideUid (immutable), guideName (immutable, <=120), status (active|ended, monotonic active->ended),
-//   activeStopId (<=80), activePhotoId (<=80), shareGuideLocation (bool, false when ended),
-//   guideLat/guideLng (valid coords, 0 when ended), announcement (<=300), announcementAt (<=64),
+//   tourId (immutable, verified via get()), cityId (immutable, matches published tour.cityId), tourName (immutable,
+//   matches tour.name), guideUid (immutable), guideName (immutable, matches profile displayName for non-admins),
+//   status (active|ended, monotonic), activeStopId ('' or member of tour.stopIds on create & update),
+//   activePhotoId ('' or published photo belonging to activeStopId & cityId on create & update),
+//   shareGuideLocation (bool, false when ended), guideLat/guideLng (valid coords, strictly 0 whenever
+//   shareGuideLocation == false or status == 'ended'), announcement (<=300), announcementAt (<=64),
 //   createdAt (immutable), updatedAt.
 // - Collection users (ID: Firebase Auth uid) -> fields: uid (immutable), email (immutable, verified token email),
 //   displayName (<=120), photoURL (<=500, '' or https), role (usuario|guia|admin), createdAt (immutable), updatedAt.
 // - Collection userProgress (ID: Firebase Auth uid) -> fields: ownerId (immutable == uid),
-//   favoriteBuildingIds (unique list <=500), visitedBuildingIds (unique list <=500),
-//   completedTourIds (unique list <=200), updatedAt (string <=64).
+//   favoriteBuildingIds (unique non-empty string list <=500, joined <=40500), visitedBuildingIds (unique non-empty
+//   string list <=500, joined <=40500), completedTourIds (unique non-empty string list <=200, joined <=16200),
+//   updatedAt (<=64).
+// - Collection userPreferences (ID: Firebase Auth uid) -> fields: ownerId (immutable == uid),
+//   fontScale (0.8..1.5), fontWeight (200..800), fontSoftness (0..100), lineHeight (1.2..2.2),
+//   letterSpacing (-0.05..0.15), fontMode (editorial|sans|serif), highContrast (bool), updatedAt (<=64).
 //
 // Access Matrix:
 // - cities, buildings, historicalPhotos, tours:
 //     get: public if resource != null && isPublished == true, or admin;
 //     list: public if isPublished == true, or admin;
 //     create/update/delete: admin only (strict schema, parent existence via existsAfter(), cross-parent cityId match,
-//     immutable createdBy/createdAt).
+//     immutable foreign parent IDs and creator attribution).
 // - liveSessions:
-//     get: public while resource != null && status == 'active' (join-by-6-char-code/QR without tourist login),
-//          or owning guide, or admin;
+//     get: public while resource != null && status == 'active', or owning guide, or admin;
 //     list: admin or owning guide (guideUid == request.auth.uid);
-//     create: guide or admin (guideUid == auth.uid, status == 'active', sessionCode == docId, parent tour verified
-//             via get() with matching cityId and published-or-admin);
-//     update: owning guide or admin only while resource.data.status == 'active' (immutable sessionCode, tourId, cityId,
-//             tourName, guideUid, guideName, createdAt; ending forces shareGuideLocation == false and coords == 0);
+//     create: guide or admin (verified tour/city/photo/stop/guideName; guideLat/guideLng == 0 when shareGuideLocation == false);
+//     update: owning guide or admin only while status == 'active' (immutable attribution & parent IDs; change-gated
+//             activeStopId/activePhotoId validation; guideLat/guideLng strictly 0 whenever shareGuideLocation == false
+//             or status == 'ended');
 //     delete: owning guide or admin.
 // - users (contains PII email):
 //     get: owner or admin; list: admin only;
-//     create: owner with verified email token (uid == docId == auth.uid, email == verified token email,
-//             role == 'usuario' or bootstrap admin);
-//     update: owner (only displayName, photoURL, updatedAt; role/uid/email/createdAt immutable) OR admin on another user
-//             (only role, updatedAt; bootstrap admin protected from demotion by other admins);
+//     create: owner with verified email token (role == 'usuario' or bootstrap admin);
+//     update: owner (only displayName, photoURL, updatedAt) OR admin on another user (only role, updatedAt;
+//             bootstrap admin protected);
 //     delete: admin only (cannot self-delete; bootstrap admin protected).
-// - userProgress:
+// - userProgress, userPreferences:
 //     get: owner or admin; list: admin only;
 //     create/update: owner only (ownerId == docId == auth.uid, immutable ownerId);
 //     delete: owner or admin.
@@ -121,6 +125,15 @@ service cloud.firestore {
           || url.matches('^data:image/(webp|jpeg|jpg|png);base64,[A-Za-z0-9+/=]+$'));
     }
 
+    function isValidLivePhoto(photoId, stopId, cityId) {
+      return photoId == ''
+        || (stopId != ''
+          && exists(/databases/$(database)/documents/historicalPhotos/$(photoId))
+          && get(/databases/$(database)/documents/historicalPhotos/$(photoId)).data.buildingId == stopId
+          && get(/databases/$(database)/documents/historicalPhotos/$(photoId)).data.cityId == cityId
+          && (get(/databases/$(database)/documents/historicalPhotos/$(photoId)).data.isPublished == true || isAdmin()));
+    }
+
     function isValidCity(data) {
       return data.keys().hasAll([
           'name', 'province', 'country', 'description',
@@ -166,7 +179,9 @@ service cloud.firestore {
         && data.style is string && data.style.size() >= 1 && data.style.size() <= 100
         && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 2000
         && data.curiosities is list && data.curiosities.size() <= 15
+        && data.curiosities.join('\n').size() <= 4515
         && data.tags is list && data.tags.size() <= 15
+        && data.tags.join(',').size() <= 765
         && isValidMediaUrl(data.coverPhotoUrl, 500000)
         && data.isPublished is bool
         && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128
@@ -234,6 +249,8 @@ service cloud.firestore {
         && data.distanceKm is number && data.distanceKm >= 0 && data.distanceKm <= 500
         && data.stopIds is list && data.stopIds.size() >= 1 && data.stopIds.size() <= 50
         && data.stopIds.toSet().size() == data.stopIds.size()
+        && !('' in data.stopIds)
+        && data.stopIds.join(',').size() <= 4050
         && data.routePolylineJson is string && data.routePolylineJson.size() <= 100000
         && data.isPublished is bool
         && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128
@@ -297,15 +314,41 @@ service cloud.firestore {
         && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
         && data.favoriteBuildingIds is list && data.favoriteBuildingIds.size() <= 500
         && data.favoriteBuildingIds.toSet().size() == data.favoriteBuildingIds.size()
+        && !('' in data.favoriteBuildingIds)
+        && data.favoriteBuildingIds.join(',').size() <= 40500
         && data.visitedBuildingIds is list && data.visitedBuildingIds.size() <= 500
         && data.visitedBuildingIds.toSet().size() == data.visitedBuildingIds.size()
+        && !('' in data.visitedBuildingIds)
+        && data.visitedBuildingIds.join(',').size() <= 40500
         && data.completedTourIds is list && data.completedTourIds.size() <= 200
         && data.completedTourIds.toSet().size() == data.completedTourIds.size()
+        && !('' in data.completedTourIds)
+        && data.completedTourIds.join(',').size() <= 16200
+        && isValidIsoString(data.updatedAt);
+    }
+
+    function isValidUserPreferences(data) {
+      return data.keys().hasAll([
+          'ownerId', 'fontScale', 'fontWeight', 'fontSoftness',
+          'lineHeight', 'letterSpacing', 'fontMode', 'highContrast', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'fontScale', 'fontWeight', 'fontSoftness',
+          'lineHeight', 'letterSpacing', 'fontMode', 'highContrast', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.fontScale is number && data.fontScale >= 0.8 && data.fontScale <= 1.5
+        && data.fontWeight is number && data.fontWeight >= 200 && data.fontWeight <= 800
+        && data.fontSoftness is number && data.fontSoftness >= 0 && data.fontSoftness <= 100
+        && data.lineHeight is number && data.lineHeight >= 1.2 && data.lineHeight <= 2.2
+        && data.letterSpacing is number && data.letterSpacing >= -0.05 && data.letterSpacing <= 0.15
+        && data.fontMode in ['editorial', 'sans', 'serif']
+        && data.highContrast is bool
         && isValidIsoString(data.updatedAt);
     }
 
     match /cities/{cityId} {
-      allow get: if (resource != null && resource.data.isPublished == true) || isAdmin();
+      allow get: if (resource != null && resource.data.get('isPublished', false) == true) || isAdmin();
       allow list: if resource.data.isPublished == true || isAdmin();
       allow create: if isAdmin()
         && isValidCity(request.resource.data)
@@ -317,7 +360,7 @@ service cloud.firestore {
     }
 
     match /buildings/{buildingId} {
-      allow get: if (resource != null && resource.data.isPublished == true) || isAdmin();
+      allow get: if (resource != null && resource.data.get('isPublished', false) == true) || isAdmin();
       allow list: if resource.data.isPublished == true || isAdmin();
       allow create: if isAdmin()
         && isValidBuilding(request.resource.data)
@@ -325,13 +368,13 @@ service cloud.firestore {
         && existsAfter(/databases/$(database)/documents/cities/$(request.resource.data.cityId));
       allow update: if isAdmin()
         && isValidBuilding(request.resource.data)
-        && areImmutableFieldsUnchanged(['createdBy', 'createdAt'])
+        && areImmutableFieldsUnchanged(['cityId', 'createdBy', 'createdAt'])
         && existsAfter(/databases/$(database)/documents/cities/$(request.resource.data.cityId));
       allow delete: if isAdmin();
     }
 
     match /historicalPhotos/{photoId} {
-      allow get: if (resource != null && resource.data.isPublished == true) || isAdmin();
+      allow get: if (resource != null && resource.data.get('isPublished', false) == true) || isAdmin();
       allow list: if resource.data.isPublished == true || isAdmin();
       allow create: if isAdmin()
         && isValidHistoricalPhoto(request.resource.data)
@@ -341,6 +384,7 @@ service cloud.firestore {
         && getAfter(/databases/$(database)/documents/buildings/$(request.resource.data.buildingId)).data.cityId == request.resource.data.cityId;
       allow update: if isAdmin()
         && isValidHistoricalPhoto(request.resource.data)
+        && areImmutableFieldsUnchanged(['buildingId', 'cityId'])
         && request.resource.data.calibratedBy == request.auth.uid
         && existsAfter(/databases/$(database)/documents/cities/$(request.resource.data.cityId))
         && existsAfter(/databases/$(database)/documents/buildings/$(request.resource.data.buildingId))
@@ -349,7 +393,7 @@ service cloud.firestore {
     }
 
     match /tours/{tourId} {
-      allow get: if (resource != null && resource.data.isPublished == true) || isAdmin();
+      allow get: if (resource != null && resource.data.get('isPublished', false) == true) || isAdmin();
       allow list: if resource.data.isPublished == true || isAdmin();
       allow create: if isAdmin()
         && isValidTour(request.resource.data)
@@ -357,35 +401,55 @@ service cloud.firestore {
         && existsAfter(/databases/$(database)/documents/cities/$(request.resource.data.cityId));
       allow update: if isAdmin()
         && isValidTour(request.resource.data)
-        && areImmutableFieldsUnchanged(['createdBy', 'createdAt'])
+        && areImmutableFieldsUnchanged(['cityId', 'createdBy', 'createdAt'])
         && existsAfter(/databases/$(database)/documents/cities/$(request.resource.data.cityId));
       allow delete: if isAdmin();
     }
 
     match /liveSessions/{sessionCode} {
-      allow get: if (resource != null && resource.data.status == 'active')
+      allow get: if (resource != null && resource.data.get('status', '') == 'active')
         || isAdmin()
-        || (isAuthenticated() && resource != null && resource.data.guideUid == request.auth.uid);
+        || (isAuthenticated() && resource != null && resource.data.get('guideUid', '') == request.auth.uid);
       allow list: if isAdmin()
         || (isGuide() && resource.data.guideUid == request.auth.uid);
       allow create: if isGuide()
         && isValidLiveSession(request.resource.data)
         && request.resource.data.sessionCode == sessionCode
         && request.resource.data.guideUid == request.auth.uid
+        && (isAdmin()
+          || (exists(/databases/$(database)/documents/users/$(request.auth.uid))
+            && request.resource.data.guideName == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('displayName', '')))
         && request.resource.data.status == 'active'
+        && (request.resource.data.shareGuideLocation == true
+          || (request.resource.data.guideLat == 0 && request.resource.data.guideLng == 0))
         && exists(/databases/$(database)/documents/cities/$(request.resource.data.cityId))
+        && (get(/databases/$(database)/documents/cities/$(request.resource.data.cityId)).data.isPublished == true || isAdmin())
         && exists(/databases/$(database)/documents/tours/$(request.resource.data.tourId))
         && get(/databases/$(database)/documents/tours/$(request.resource.data.tourId)).data.cityId == request.resource.data.cityId
-        && (get(/databases/$(database)/documents/tours/$(request.resource.data.tourId)).data.isPublished == true || isAdmin());
-      allow update: if (isAdmin() || (isGuide() && resource.data.guideUid == request.auth.uid))
+        && get(/databases/$(database)/documents/tours/$(request.resource.data.tourId)).data.name == request.resource.data.tourName
+        && (get(/databases/$(database)/documents/tours/$(request.resource.data.tourId)).data.isPublished == true || isAdmin())
+        && (request.resource.data.activeStopId == ''
+          || request.resource.data.activeStopId in get(/databases/$(database)/documents/tours/$(request.resource.data.tourId)).data.stopIds)
+        && isValidLivePhoto(request.resource.data.activePhotoId, request.resource.data.activeStopId, request.resource.data.cityId);
+      allow update: if (isAdmin() || (isGuide() && resource.data.get('guideUid', '') == request.auth.uid))
         && resource.data.status == 'active'
         && isValidLiveSession(request.resource.data)
         && areImmutableFieldsUnchanged(['sessionCode', 'tourId', 'cityId', 'tourName', 'guideUid', 'guideName', 'createdAt'])
+        && (request.resource.data.activeStopId == resource.data.activeStopId
+          || request.resource.data.activeStopId == ''
+          || (exists(/databases/$(database)/documents/tours/$(resource.data.tourId))
+            && request.resource.data.activeStopId in get(/databases/$(database)/documents/tours/$(resource.data.tourId)).data.stopIds))
+        && ((request.resource.data.activePhotoId == resource.data.activePhotoId
+            && request.resource.data.activeStopId == resource.data.activeStopId)
+          || isValidLivePhoto(request.resource.data.activePhotoId, request.resource.data.activeStopId, resource.data.cityId))
         && (request.resource.data.status == 'active'
           || (request.resource.data.shareGuideLocation == false
             && request.resource.data.guideLat == 0
-            && request.resource.data.guideLng == 0));
-      allow delete: if isAdmin() || (isGuide() && resource.data.guideUid == request.auth.uid);
+            && request.resource.data.guideLng == 0))
+        && (request.resource.data.shareGuideLocation == true
+          || (request.resource.data.guideLat == 0 && request.resource.data.guideLng == 0));
+      allow delete: if isAdmin()
+        || (isGuide() && resource != null && resource.data.get('guideUid', '') == request.auth.uid);
     }
 
     match /users/{uid} {
@@ -406,10 +470,10 @@ service cloud.firestore {
           || (isAdmin()
             && request.auth.uid != uid
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['role', 'updatedAt'])
-            && (resource.data.email != 'bicho44@gmail.com' || isBootstrapAdmin())));
+            && (resource.data.get('email', '') != 'bicho44@gmail.com' || isBootstrapAdmin())));
       allow delete: if isAdmin()
         && request.auth.uid != uid
-        && (resource.data.email != 'bicho44@gmail.com' || isBootstrapAdmin());
+        && ((resource != null && resource.data.get('email', '') != 'bicho44@gmail.com') || isBootstrapAdmin());
     }
 
     match /userProgress/{uid} {
@@ -421,6 +485,18 @@ service cloud.firestore {
       allow update: if isOwner(uid)
         && areImmutableFieldsUnchanged(['ownerId'])
         && isValidUserProgress(request.resource.data);
+      allow delete: if isOwner(uid) || isAdmin();
+    }
+
+    match /userPreferences/{uid} {
+      allow get: if isOwner(uid) || isAdmin();
+      allow list: if isAdmin();
+      allow create: if isOwner(uid)
+        && request.resource.data.ownerId == uid
+        && isValidUserPreferences(request.resource.data);
+      allow update: if isOwner(uid)
+        && areImmutableFieldsUnchanged(['ownerId'])
+        && isValidUserPreferences(request.resource.data);
       allow delete: if isOwner(uid) || isAdmin();
     }
   }

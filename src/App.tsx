@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  BookOpen,
   Camera,
   CheckCircle2,
   ChevronLeft,
@@ -19,6 +20,7 @@ import {
   Settings,
   ShieldCheck,
   Sparkles,
+  Type,
   WifiOff,
   X,
 } from 'lucide-react';
@@ -34,8 +36,10 @@ import { BuildingDrawer } from './components/BuildingDrawer';
 import { ARViewer } from './components/ARViewer';
 import { GuideConsole } from './components/GuideConsole';
 import { AdminPanel } from './components/AdminPanel';
+import { TypographySheet } from './components/TypographySheet';
 
 type AppView = 'explore' | 'guide' | 'admin';
+type MobileExploreTab = 'map' | 'guide';
 
 export default function App() {
   const {
@@ -57,6 +61,9 @@ export default function App() {
     useCatalogData(isAdmin);
 
   const [view, setView] = useState<AppView>('explore');
+  const [mobileTab, setMobileTab] = useState<MobileExploreTab>('map');
+  const [showTypography, setShowTypography] = useState(false);
+
   const [selectedCityId, setSelectedCityId] = useState<string>('');
   const [activeTourId, setActiveTourId] = useState<string | null>(null);
   const [stepByStepMode, setStepByStepMode] = useState(false);
@@ -72,7 +79,7 @@ export default function App() {
     calibratorMode: boolean;
   } | null>(null);
 
-  // Tourist GPS & Bariloche simulator (for easy testing away from Bariloche)
+  // Tourist GPS & Bariloche simulator
   const [userLocation, setUserLocation] = useState<LatLng | null>(null);
   const [simulatingBariloche, setSimulatingBariloche] = useState(false);
 
@@ -89,7 +96,6 @@ export default function App() {
   const [cachingTourId, setCachingTourId] = useState<string | null>(null);
   const [bannerToast, setBannerToast] = useState<string | null>(null);
 
-  // Track online/offline
   useEffect(() => {
     const onOnline = () => setIsOffline(false);
     const onOffline = () => setIsOffline(true);
@@ -101,7 +107,6 @@ export default function App() {
     };
   }, []);
 
-  // Select default city once loaded
   useEffect(() => {
     if (!selectedCityId && cities.length > 0) {
       const brc = cities.find((c) => c.id === 'bariloche') || cities[0];
@@ -109,7 +114,6 @@ export default function App() {
     }
   }, [cities, selectedCityId]);
 
-  // Check URL ?live=CODE on mount for instant QR live tour join
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const liveParam = params.get('live');
@@ -121,7 +125,6 @@ export default function App() {
     }
   }, []);
 
-  // Subscribe to joined Live Session in real time
   useEffect(() => {
     if (!joinedSessionCode) {
       setLiveSession(null);
@@ -194,10 +197,7 @@ export default function App() {
   );
 
   const selectedBuildingPhotos = useMemo(
-    () =>
-      selectedBuilding
-        ? photos.filter((p) => p.buildingId === selectedBuilding.id)
-        : [],
+    () => (selectedBuilding ? photos.filter((p) => p.buildingId === selectedBuilding.id) : []),
     [photos, selectedBuilding]
   );
 
@@ -210,7 +210,6 @@ export default function App() {
     );
   }, [selectedBuilding, selectedBuildingPhotos, selectedPhotoId]);
 
-  // Step-by-step active stop & proximity check (within 35 meters)
   const activeStepBuilding: Building | null = useMemo(() => {
     if (!activeTour || !stepByStepMode) return null;
     const stopId = activeTour.stopIds[currentStopIdx];
@@ -233,7 +232,7 @@ export default function App() {
   const locateMe = () => {
     setSimulatingBariloche(false);
     if (!navigator.geolocation) {
-      notify('Tu navegador no soporta GPS; podés usar el modo simulador en Bariloche.');
+      notify('Tu navegador no soporta GPS; podés usar "Simular en sitio".');
       return;
     }
     navigator.geolocation.getCurrentPosition(
@@ -245,7 +244,7 @@ export default function App() {
         notify('Ubicación GPS actualizada');
       },
       () => {
-        notify('No se pudo obtener GPS. Probá activar "Simular en Bariloche".');
+        notify('No se pudo obtener GPS. Probá activar "Simular en sitio".');
       },
       { enableHighAccuracy: true, timeout: 8000 }
     );
@@ -277,9 +276,13 @@ export default function App() {
     setActiveTourId(tour.id);
     setStepByStepMode(guidedStepMode);
     setCurrentStopIdx(0);
-    if (tour.stopIds[0]) {
+    setMobileTab('map');
+    if (guidedStepMode) {
+      // On mobile, show the map + step HUD first instead of immediately covering the map
+      setSelectedBuildingId(null);
+    } else if (tour.stopIds[0]) {
       const firstB = buildings.find((b) => b.id === tour.stopIds[0]);
-      if (firstB) handleSelectBuilding(firstB);
+      if (firstB && window.innerWidth >= 768) handleSelectBuilding(firstB);
     }
   };
 
@@ -288,9 +291,7 @@ export default function App() {
     const tourPhotos = photos.filter((p) => tour.stopIds.includes(p.buildingId));
     const mediaUrls = [
       ...tourPhotos.map((p) => p.imageUrl),
-      ...buildings
-        .filter((b) => tour.stopIds.includes(b.id))
-        .map((b) => b.coverPhotoUrl),
+      ...buildings.filter((b) => tour.stopIds.includes(b.id)).map((b) => b.coverPhotoUrl),
     ];
     const result = await cacheTourOffline(tour.id, mediaUrls);
     setCachingTourId(null);
@@ -313,7 +314,9 @@ export default function App() {
     try {
       const snap = await getDoc(doc(db, 'liveSessions', code));
       if (!snap.exists()) {
-        setJoinError('No encontramos un recorrido en vivo activo con ese código (puede haber finalizado).');
+        setJoinError(
+          'No encontramos un recorrido en vivo activo con ese código (puede haber finalizado).'
+        );
         return;
       }
       const data = snap.data() as LiveSession;
@@ -325,11 +328,14 @@ export default function App() {
       setShowJoinModal(false);
       setJoinCodeInput('');
       setView('explore');
+      setMobileTab('map');
       notify(`Conectado al tour en vivo de ${data.guideName}`);
     } catch (err) {
       const errCode = (err as { code?: string })?.code || '';
       if (errCode === 'permission-denied') {
-        setJoinError('No encontramos un recorrido en vivo activo con ese código (puede haber finalizado).');
+        setJoinError(
+          'No encontramos un recorrido en vivo activo con ese código (puede haber finalizado).'
+        );
       } else {
         setJoinError('No se pudo verificar el código. Revisá tu conexión.');
       }
@@ -352,26 +358,241 @@ export default function App() {
   const visitedIds = progress?.visitedBuildingIds || [];
   const favoriteIds = progress?.favoriteBuildingIds || [];
 
+  // Reusable editorial catalog list (used in mobile full-screen "Guía" tab AND desktop sidebar)
+  const renderCatalogFeed = () => (
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-paper-300 bg-paper-100/90 px-4 py-3">
+        <div className="min-w-0">
+          <p className="truncate font-editorial text-lg font-bold leading-tight text-ink-900">
+            {activeCity?.name || 'Destinos Patrimoniales'}
+          </p>
+          <p className="text-xs text-ink-500">
+            {cityBuildings.length} edificios · {cityTours.length} recorridos
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setShowJoinModal(true)}
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-pine-700 px-3 py-2 text-xs font-semibold text-paper-50 shadow-sm hover:bg-pine-600"
+        >
+          <Radio className="h-3.5 w-3.5" />
+          Unirme en vivo
+        </button>
+      </div>
+
+      {!loading && cityBuildings.length === 0 && (
+        <div className="m-4 space-y-3 rounded-2xl border border-copper-400/40 bg-copper-100/50 p-4 text-center">
+          <Sparkles className="mx-auto h-6 w-6 text-copper-600" />
+          <p className="font-editorial text-xl font-bold text-ink-900">
+            Catálogo listo para inicializar
+          </p>
+          <p className="reading-copy text-xs text-ink-600">
+            Iniciá sesión como administrador para precargar el recorrido patrimonial de San Carlos de
+            Bariloche o sumar tus propios edificios.
+          </p>
+          {isAdmin ? (
+            <button
+              type="button"
+              onClick={seedBarilocheClient}
+              className="rounded-xl bg-copper-500 px-4 py-2 text-xs font-bold text-paper-50 hover:bg-copper-600"
+            >
+              Cargar datos históricos de Bariloche
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={signInWithGoogle}
+              className="rounded-xl bg-ink-900 px-4 py-2 text-xs font-bold text-paper-50"
+            >
+              Ingresar como Administrador
+            </button>
+          )}
+        </div>
+      )}
+
+      <div className="touch-scroll min-h-0 flex-1 space-y-6 overflow-y-auto p-4 pb-8">
+        {/* Curated Tours */}
+        {cityTours.length > 0 && (
+          <section className="space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 className="font-editorial text-xl font-bold text-ink-900">Recorridos sugeridos</h2>
+              {activeTour && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTourId(null);
+                    setStepByStepMode(false);
+                  }}
+                  className="text-xs font-semibold text-copper-600 hover:underline"
+                >
+                  Ver mapa libre
+                </button>
+              )}
+            </div>
+
+            {cityTours.map((tour) => {
+              const isSelected = activeTour?.id === tour.id;
+              const visitedCount = tour.stopIds.filter((id) => visitedIds.includes(id)).length;
+              const isCached = cachedTourIds.includes(tour.id);
+
+              return (
+                <div
+                  key={tour.id}
+                  className={`rounded-2xl border p-4 transition ${
+                    isSelected
+                      ? 'border-copper-500 bg-copper-100/45 shadow-sm'
+                      : 'border-paper-300 bg-paper-50 hover:border-copper-400'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <h3 className="font-editorial text-lg font-bold leading-snug text-ink-900">
+                        {tour.name}
+                      </h3>
+                      <p className="mt-0.5 text-xs font-medium text-ink-500">
+                        {tour.stopIds.length} paradas · {tour.distanceKm} km · {tour.durationMin}{' '}
+                        min
+                      </p>
+                    </div>
+                    {visitedCount > 0 && (
+                      <span className="shrink-0 rounded-full bg-pine-100 px-2.5 py-0.5 font-mono text-xs font-bold text-pine-700">
+                        {visitedCount}/{tour.stopIds.length}
+                      </span>
+                    )}
+                  </div>
+                  <p className="reading-copy mt-2 text-sm text-ink-700">{tour.description}</p>
+
+                  <div className="mt-3.5 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleStartTour(tour, true)}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-ink-900 px-3.5 py-2 text-xs font-bold text-paper-50 hover:bg-ink-700"
+                    >
+                      <Navigation className="h-3.5 w-3.5 text-copper-400" />
+                      Paso a paso
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleStartTour(tour, false)}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-paper-300 bg-paper-100 px-3 py-2 text-xs font-semibold text-ink-900 hover:bg-paper-200"
+                    >
+                      <RouteIcon className="h-3.5 w-3.5" />
+                      Ver en mapa
+                    </button>
+                    <button
+                      type="button"
+                      disabled={cachingTourId === tour.id}
+                      onClick={() => handleSaveTourOffline(tour)}
+                      className={`ml-auto inline-flex items-center gap-1 rounded-xl px-3 py-2 text-xs font-semibold transition ${
+                        isCached
+                          ? 'bg-pine-100 text-pine-700'
+                          : 'border border-paper-300 bg-paper-50 text-ink-700 hover:bg-paper-200'
+                      }`}
+                    >
+                      <DownloadCloud className="h-3.5 w-3.5" />
+                      {cachingTourId === tour.id
+                        ? 'Guardando...'
+                        : isCached
+                          ? 'Offline listo'
+                          : 'Offline'}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </section>
+        )}
+
+        {/* Historic Buildings */}
+        <section className="space-y-3">
+          <h2 className="font-editorial text-xl font-bold text-ink-900">Edificios históricos</h2>
+          <div className="space-y-3">
+            {cityBuildings.map((b) => {
+              const bPhotos = photos.filter((p) => p.buildingId === b.id);
+              const isVisited = visitedIds.includes(b.id);
+              const isFav = favoriteIds.includes(b.id);
+              const dist = userLocation
+                ? haversineMeters(userLocation, { lat: b.lat, lng: b.lng })
+                : null;
+
+              return (
+                <article
+                  key={b.id}
+                  onClick={() => handleSelectBuilding(b)}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => e.key === 'Enter' && handleSelectBuilding(b)}
+                  className="group cursor-pointer overflow-hidden rounded-2xl border border-paper-300 bg-paper-50 shadow-sm transition hover:border-copper-400 hover:shadow-card"
+                >
+                  <div className="flex items-start gap-3 p-3">
+                    <div className="relative h-24 w-24 shrink-0 overflow-hidden rounded-xl bg-ink-900">
+                      <img
+                        src={b.coverPhotoUrl}
+                        alt={b.name}
+                        className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
+                      />
+                      <span className="absolute bottom-1.5 left-1.5 rounded bg-ink-900/85 px-1.5 py-0.5 font-mono text-[10px] font-bold text-paper-50">
+                        {b.yearBuilt}
+                      </span>
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-start gap-1.5">
+                        {isVisited && (
+                          <CheckCircle2 className="mt-1 h-4 w-4 shrink-0 text-pine-700" />
+                        )}
+                        <h3 className="font-editorial text-lg font-bold leading-snug text-ink-900">
+                          {b.name}
+                        </h3>
+                      </div>
+                      <p className="mt-0.5 text-xs text-ink-500">{b.address}</p>
+                      <p className="reading-copy mt-1.5 line-clamp-2 text-xs text-ink-700">
+                        {b.summary}
+                      </p>
+                      <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                        <span className="rounded-full bg-copper-100 px-2.5 py-0.5 font-semibold text-copper-600">
+                          {bPhotos.length} {bPhotos.length === 1 ? 'foto AR' : 'épocas AR'}
+                        </span>
+                        {dist !== null && (
+                          <span className="font-mono text-ink-500">{formatDistance(dist)}</span>
+                        )}
+                        {isFav && (
+                          <Heart className="ml-auto h-4 w-4 fill-copper-500 text-copper-500" />
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+
   return (
-    <div className="flex h-full flex-col bg-paper-100 text-ink-900">
-      {/* Top Editorial Navigation Bar */}
-      <header className="z-30 flex flex-wrap items-center justify-between gap-2 border-b border-paper-300 bg-paper-50/95 px-3 py-2.5 backdrop-blur sm:px-5">
-        <div className="flex items-center gap-3">
+    <div className="flex h-[100dvh] flex-col overflow-hidden bg-paper-100 text-ink-900">
+      {/* Compact Mobile-First Header */}
+      <header className="z-30 flex shrink-0 items-center justify-between gap-2 border-b border-paper-300 bg-paper-50/95 px-3 py-2 backdrop-blur sm:px-5">
+        <div className="flex min-w-0 items-center gap-2">
           <button
             type="button"
-            onClick={() => setView('explore')}
-            className="flex items-center gap-2.5 text-left"
+            onClick={() => {
+              setView('explore');
+              setSelectedBuildingId(null);
+            }}
+            className="flex shrink-0 items-center gap-2 text-left"
           >
             <img
               src="/icons/icon-192.png"
               alt="Época AR"
-              className="h-9 w-9 rounded-xl border border-copper-400/40 shadow-sm"
+              className="h-8 w-8 rounded-xl border border-copper-400/40 shadow-sm sm:h-9 sm:w-9"
             />
-            <div>
-              <span className="block font-editorial text-xl font-bold leading-none text-ink-900">
+            <div className="hidden xs:block sm:block">
+              <span className="block font-editorial text-lg font-bold leading-none text-ink-900 sm:text-xl">
                 Época AR
               </span>
-              <span className="block text-[10px] font-semibold uppercase tracking-[0.18em] text-copper-600">
+              <span className="hidden text-[10px] font-semibold uppercase tracking-[0.16em] text-copper-600 sm:block">
                 Patrimonio Vivo
               </span>
             </div>
@@ -385,7 +606,7 @@ export default function App() {
                 setActiveTourId(null);
                 setSelectedBuildingId(null);
               }}
-              className="hidden rounded-xl border border-paper-300 bg-paper-100 px-2.5 py-1.5 text-xs font-semibold text-ink-900 sm:block"
+              className="max-w-[145px] truncate rounded-xl border border-paper-300 bg-paper-100 px-2 py-1.5 text-xs font-semibold text-ink-900 sm:max-w-[210px] sm:px-2.5"
               aria-label="Seleccionar ciudad"
             >
               {cities.map((c) => (
@@ -397,53 +618,67 @@ export default function App() {
           )}
         </div>
 
-        {/* Center/Right Navigation */}
-        <div className="flex items-center gap-1.5 sm:gap-2">
+        {/* Desktop Nav + Always-Available Aa Typography Control + Account */}
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+          <nav className="hidden items-center gap-1 md:flex">
+            <button
+              type="button"
+              onClick={() => setView('explore')}
+              className={`flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
+                view === 'explore'
+                  ? 'bg-ink-900 text-paper-50'
+                  : 'text-ink-700 hover:bg-paper-200'
+              }`}
+            >
+              <MapIcon className="h-3.5 w-3.5" />
+              Explorar
+            </button>
+
+            {isGuide && (
+              <button
+                type="button"
+                onClick={() => setView('guide')}
+                className={`flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
+                  view === 'guide'
+                    ? 'bg-pine-700 text-paper-50'
+                    : 'text-pine-700 hover:bg-pine-100'
+                }`}
+              >
+                <Radio className="h-3.5 w-3.5" />
+                Guía en Vivo
+              </button>
+            )}
+
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => setView('admin')}
+                className={`flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
+                  view === 'admin'
+                    ? 'bg-copper-500 text-paper-50'
+                    : 'text-copper-600 hover:bg-copper-100'
+                }`}
+              >
+                <Settings className="h-3.5 w-3.5" />
+                Admin
+              </button>
+            )}
+          </nav>
+
+          {/* Variable Typography Control Trigger (Always 1 tap on mobile & desktop) */}
           <button
             type="button"
-            onClick={() => setView('explore')}
-            className={`flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
-              view === 'explore'
-                ? 'bg-ink-900 text-paper-50'
-                : 'text-ink-700 hover:bg-paper-200'
-            }`}
+            onClick={() => setShowTypography(true)}
+            className="inline-flex h-9 items-center gap-1 rounded-xl border border-paper-300 bg-paper-100 px-2.5 text-xs font-bold text-ink-900 hover:bg-paper-200"
+            title="Configurar tipografía variable, tamaño y contraste"
+            aria-label="Ajustes de tipografía y lectura"
           >
-            <MapIcon className="h-3.5 w-3.5" />
-            Explorar
+            <Type className="h-3.5 w-3.5 text-copper-600" />
+            <span>Aa</span>
           </button>
 
-          {isGuide && (
-            <button
-              type="button"
-              onClick={() => setView('guide')}
-              className={`flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
-                view === 'guide'
-                  ? 'bg-pine-700 text-paper-50'
-                  : 'text-pine-700 hover:bg-pine-100'
-              }`}
-            >
-              <Radio className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Guía en Vivo</span>
-            </button>
-          )}
-
-          {isAdmin && (
-            <button
-              type="button"
-              onClick={() => setView('admin')}
-              className={`flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
-                view === 'admin'
-                  ? 'bg-copper-500 text-paper-50'
-                  : 'text-copper-600 hover:bg-copper-100'
-              }`}
-            >
-              <Settings className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Admin</span>
-            </button>
-          )}
-
           {user ? (
-            <div className="flex items-center gap-1.5 rounded-xl border border-paper-300 bg-paper-100 py-1 pl-2 pr-1.5">
+            <div className="flex items-center gap-1.5 rounded-xl border border-paper-300 bg-paper-100 py-1 pl-1.5 pr-1.5">
               {user.photoURL ? (
                 <img
                   src={user.photoURL}
@@ -453,7 +688,7 @@ export default function App() {
               ) : (
                 <ShieldCheck className="h-4 w-4 text-copper-600" />
               )}
-              <span className="hidden max-w-[110px] truncate text-xs font-semibold sm:inline">
+              <span className="hidden max-w-[100px] truncate text-xs font-semibold lg:inline">
                 {profile?.displayName || user.displayName}
               </span>
               <button
@@ -469,26 +704,29 @@ export default function App() {
             <button
               type="button"
               onClick={signInWithGoogle}
-              className="flex items-center gap-1.5 rounded-xl border border-copper-500 bg-paper-50 px-3 py-1.5 text-xs font-semibold text-copper-600 hover:bg-copper-100"
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-copper-500 bg-paper-50 px-2.5 text-xs font-semibold text-copper-600 hover:bg-copper-100 sm:px-3"
             >
               <LogIn className="h-3.5 w-3.5" />
-              <span>Ingresar con Google</span>
+              <span className="hidden sm:inline">Ingresar con Google</span>
+              <span className="sm:hidden">Ingresar</span>
             </button>
           )}
         </div>
       </header>
 
-      {/* Offline / Auth / Toast Banners */}
+      {/* Offline / Auth Banners */}
       {isOffline && (
-        <div className="flex items-center justify-center gap-2 bg-ink-900 px-3 py-1.5 text-xs font-medium text-copper-400">
+        <div className="flex shrink-0 items-center justify-center gap-2 bg-ink-900 px-3 py-1.5 text-xs font-medium text-copper-400">
           <WifiOff className="h-3.5 w-3.5" />
-          Modo sin conexión activo — usando fichas y fotos guardadas localmente.
+          Modo sin conexión activo — usando fichas y fotos guardadas.
         </div>
       )}
 
       {(authError || needsExternalBrowser) && (
-        <div className="flex flex-wrap items-center justify-center gap-3 border-b border-copper-400/40 bg-copper-100 px-4 py-2 text-xs text-ink-900">
-          <span>{authError || 'Para iniciar sesión con Google, abrí la app en una pestaña nueva.'}</span>
+        <div className="flex shrink-0 flex-wrap items-center justify-center gap-2 border-b border-copper-400/40 bg-copper-100 px-3 py-2 text-xs text-ink-900">
+          <span>
+            {authError || 'Para iniciar sesión con Google, abrí la app en una pestaña nueva.'}
+          </span>
           <a
             href={standaloneUrl}
             target="_blank"
@@ -496,49 +734,57 @@ export default function App() {
             className="inline-flex items-center gap-1 rounded-lg bg-ink-900 px-2.5 py-1 font-semibold text-paper-50 hover:bg-ink-700"
           >
             <ExternalLink className="h-3 w-3" />
-            Abrir en el navegador para iniciar sesión
+            Abrir en el navegador
           </a>
         </div>
       )}
 
       {bannerToast && (
-        <div className="fixed bottom-4 left-1/2 z-[1100] -translate-x-1/2 rounded-full bg-ink-900 px-4 py-2 text-xs font-semibold text-paper-50 shadow-xl">
+        <div className="fixed bottom-20 left-1/2 z-[1100] max-w-[90vw] -translate-x-1/2 rounded-full bg-ink-900 px-4 py-2 text-center text-xs font-semibold text-paper-50 shadow-xl md:bottom-5">
           {bannerToast}
         </div>
       )}
 
       {/* MAIN CONTENT AREA */}
-      <main className="relative flex-1 overflow-y-auto">
+      <main className="relative min-h-0 flex-1 overflow-hidden">
         {view === 'admin' && isAdmin && user ? (
-          <AdminPanel
-            adminUid={user.uid}
-            cities={cities}
-            buildings={buildings}
-            photos={photos}
-            tours={tours}
-            onOpenFieldCalibrator={(building, photo) =>
-              setArContext({ building, photo, calibratorMode: true })
-            }
-            onSeedDemoData={seedBarilocheClient}
-          />
+          <div className="touch-scroll h-full overflow-y-auto">
+            <AdminPanel
+              adminUid={user.uid}
+              cities={cities}
+              buildings={buildings}
+              photos={photos}
+              tours={tours}
+              onOpenFieldCalibrator={(building, photo) =>
+                setArContext({ building, photo, calibratorMode: true })
+              }
+              onSeedDemoData={seedBarilocheClient}
+            />
+          </div>
         ) : view === 'guide' && isGuide && user ? (
-          <GuideConsole
-            guideUid={user.uid}
-            guideName={profile?.displayName || user.displayName || 'Guía'}
-            tours={tours.filter((t) => t.isPublished)}
-            buildings={buildings}
-            photos={photos}
-            onOpenARPreview={(building, photo) =>
-              setArContext({ building, photo, calibratorMode: false })
-            }
-          />
+          <div className="touch-scroll h-full overflow-y-auto">
+            <GuideConsole
+              guideUid={user.uid}
+              guideName={profile?.displayName || user.displayName || 'Guía'}
+              tours={tours.filter((t) => t.isPublished)}
+              buildings={buildings}
+              photos={photos}
+              onOpenARPreview={(building, photo) =>
+                setArContext({ building, photo, calibratorMode: false })
+              }
+            />
+          </div>
         ) : (
-          /* EXPLORE & TOURS VIEW */
-          <div className="relative flex h-full flex-col md:flex-row">
-            {/* Left Sidebar (Desktop) / Scrollable Catalog */}
-            <aside className="order-2 flex h-[44vh] w-full flex-col border-t border-paper-300 bg-paper-50 md:order-1 md:h-full md:w-[390px] md:shrink-0 md:border-r md:border-t-0">
+          /* MOBILE-FIRST EXPLORE VIEW */
+          <div className="relative flex h-full w-full flex-col md:flex-row">
+            {/* Desktop Sidebar (md+) & Mobile Full-Screen Guide Tab (<md) */}
+            <aside
+              className={`${
+                mobileTab === 'guide' ? 'flex' : 'hidden'
+              } min-h-0 w-full flex-1 flex-col bg-paper-50 md:flex md:w-[430px] md:flex-none md:shrink-0 md:border-r md:border-paper-300`}
+            >
               {selectedBuilding ? (
-                <div className="h-full overflow-hidden p-0 md:p-3">
+                <div className="hidden h-full min-h-0 md:block md:p-3">
                   <BuildingDrawer
                     building={selectedBuilding}
                     photos={selectedBuildingPhotos}
@@ -551,6 +797,7 @@ export default function App() {
                     onOpenAR={(photo, calibratorMode = false) =>
                       setArContext({ building: selectedBuilding, photo, calibratorMode })
                     }
+                    onOpenTypography={() => setShowTypography(true)}
                     onToggleFavorite={() => toggleFavoriteBuilding(selectedBuilding.id)}
                     onMarkVisited={() =>
                       markBuildingVisited(
@@ -562,230 +809,24 @@ export default function App() {
                     onClose={() => setSelectedBuildingId(null)}
                   />
                 </div>
-              ) : (
-                <div className="flex h-full flex-col overflow-hidden">
-                  {/* Live Tour Join Action Strip */}
-                  <div className="flex items-center justify-between gap-2 border-b border-paper-300 bg-paper-100/80 px-4 py-2.5">
-                    <div>
-                      <p className="font-editorial text-lg font-bold leading-tight text-ink-900">
-                        {activeCity?.name || 'Destinos Patrimoniales'}
-                      </p>
-                      <p className="text-[11px] text-ink-500">
-                        {cityBuildings.length} sitios históricos · {cityTours.length} recorridos
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setShowJoinModal(true)}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-pine-700 px-3 py-2 text-xs font-semibold text-paper-50 shadow-sm hover:bg-pine-600"
-                    >
-                      <Radio className="h-3.5 w-3.5" />
-                      Tour en Vivo
-                    </button>
-                  </div>
+              ) : null}
 
-                  {/* Empty catalog helper (e.g. local start before first admin seed) */}
-                  {!loading && cityBuildings.length === 0 && (
-                    <div className="m-4 space-y-3 rounded-2xl border border-copper-400/40 bg-copper-100/50 p-4 text-center">
-                      <Sparkles className="mx-auto h-6 w-6 text-copper-600" />
-                      <p className="font-editorial text-xl font-bold text-ink-900">
-                        Catálogo listo para inicializar
-                      </p>
-                      <p className="text-xs text-ink-600">
-                        Iniciá sesión como administrador para precargar el recorrido patrimonial de
-                        San Carlos de Bariloche o sumar tus propios edificios.
-                      </p>
-                      {isAdmin ? (
-                        <button
-                          type="button"
-                          onClick={seedBarilocheClient}
-                          className="rounded-xl bg-copper-500 px-4 py-2 text-xs font-bold text-paper-50 hover:bg-copper-600"
-                        >
-                          Cargar datos históricos de Bariloche
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={signInWithGoogle}
-                          className="rounded-xl bg-ink-900 px-4 py-2 text-xs font-bold text-paper-50"
-                        >
-                          Ingresar como Administrador
-                        </button>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Scrollable Tours + Buildings List */}
-                  <div className="flex-1 space-y-5 overflow-y-auto p-4">
-                    {/* Curated Tours */}
-                    {cityTours.length > 0 && (
-                      <section className="space-y-2.5">
-                        <div className="flex items-center justify-between">
-                          <h2 className="font-editorial text-xl font-bold text-ink-900">
-                            Recorridos sugeridos
-                          </h2>
-                          {activeTour && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setActiveTourId(null);
-                                setStepByStepMode(false);
-                              }}
-                              className="text-xs font-semibold text-copper-600 hover:underline"
-                            >
-                              Ver mapa libre
-                            </button>
-                          )}
-                        </div>
-
-                        {cityTours.map((tour) => {
-                          const isSelected = activeTour?.id === tour.id;
-                          const visitedCount = tour.stopIds.filter((id) =>
-                            visitedIds.includes(id)
-                          ).length;
-                          const isCached = cachedTourIds.includes(tour.id);
-
-                          return (
-                            <div
-                              key={tour.id}
-                              className={`rounded-2xl border p-3.5 transition ${
-                                isSelected
-                                  ? 'border-copper-500 bg-copper-100/45 shadow-sm'
-                                  : 'border-paper-300 bg-paper-100/50 hover:border-copper-400'
-                              }`}
-                            >
-                              <div className="flex items-start justify-between gap-2">
-                                <div>
-                                  <h3 className="font-editorial text-lg font-bold leading-snug text-ink-900">
-                                    {tour.name}
-                                  </h3>
-                                  <p className="mt-0.5 text-[11px] font-medium text-ink-500">
-                                    {tour.stopIds.length} paradas · {tour.distanceKm} km ·{' '}
-                                    {tour.durationMin} min
-                                  </p>
-                                </div>
-                                {visitedCount > 0 && (
-                                  <span className="rounded-full bg-pine-100 px-2 py-0.5 font-mono text-[10px] font-bold text-pine-700">
-                                    {visitedCount}/{tour.stopIds.length}
-                                  </span>
-                                )}
-                              </div>
-                              <p className="mt-1.5 line-clamp-2 text-xs text-ink-700">
-                                {tour.description}
-                              </p>
-
-                              <div className="mt-3 flex flex-wrap gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={() => handleStartTour(tour, true)}
-                                  className="inline-flex items-center gap-1 rounded-xl bg-ink-900 px-3 py-1.5 text-xs font-semibold text-paper-50 hover:bg-ink-700"
-                                >
-                                  <Navigation className="h-3.5 w-3.5 text-copper-400" />
-                                  Seguir paso a paso
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleStartTour(tour, false)}
-                                  className="inline-flex items-center gap-1 rounded-xl border border-paper-300 bg-paper-50 px-2.5 py-1.5 text-xs font-semibold text-ink-800 hover:bg-paper-200"
-                                >
-                                  <RouteIcon className="h-3.5 w-3.5" />
-                                  A mi ritmo
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={cachingTourId === tour.id}
-                                  onClick={() => handleSaveTourOffline(tour)}
-                                  className={`ml-auto inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-[11px] font-semibold transition ${
-                                    isCached
-                                      ? 'bg-pine-100 text-pine-700'
-                                      : 'border border-paper-300 bg-paper-50 text-ink-600 hover:bg-paper-200'
-                                  }`}
-                                  title="Guardar fotos y recorrido para usar sin señal"
-                                >
-                                  <DownloadCloud className="h-3.5 w-3.5" />
-                                  {cachingTourId === tour.id
-                                    ? 'Guardando...'
-                                    : isCached
-                                      ? 'Offline listo'
-                                      : 'Offline'}
-                                </button>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </section>
-                    )}
-
-                    {/* Buildings List */}
-                    <section className="space-y-2.5">
-                      <h2 className="font-editorial text-xl font-bold text-ink-900">
-                        Edificios históricos
-                      </h2>
-                      <div className="space-y-2.5">
-                        {cityBuildings.map((b) => {
-                          const bPhotos = photos.filter((p) => p.buildingId === b.id);
-                          const isVisited = visitedIds.includes(b.id);
-                          const isFav = favoriteIds.includes(b.id);
-                          const dist = userLocation
-                            ? haversineMeters(userLocation, { lat: b.lat, lng: b.lng })
-                            : null;
-
-                          return (
-                            <div
-                              key={b.id}
-                              onClick={() => handleSelectBuilding(b)}
-                              role="button"
-                              tabIndex={0}
-                              onKeyDown={(e) => e.key === 'Enter' && handleSelectBuilding(b)}
-                              className="group flex cursor-pointer items-center gap-3 rounded-2xl border border-paper-300 bg-paper-50 p-2.5 shadow-sm transition hover:border-copper-400 hover:shadow-card"
-                            >
-                              <div className="relative h-20 w-24 shrink-0 overflow-hidden rounded-xl bg-ink-900">
-                                <img
-                                  src={b.coverPhotoUrl}
-                                  alt={b.name}
-                                  className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
-                                />
-                                <span className="absolute bottom-1 left-1 rounded bg-ink-900/80 px-1.5 py-0.5 font-mono text-[10px] font-bold text-paper-50">
-                                  {b.yearBuilt}
-                                </span>
-                              </div>
-                              <div className="min-w-0 flex-1">
-                                <div className="flex items-center gap-1.5">
-                                  {isVisited && (
-                                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-pine-700" />
-                                  )}
-                                  <h3 className="truncate font-editorial text-lg font-bold leading-tight text-ink-900">
-                                    {b.name}
-                                  </h3>
-                                </div>
-                                <p className="truncate text-xs text-ink-500">{b.address}</p>
-                                <div className="mt-1.5 flex items-center gap-2 text-[11px]">
-                                  <span className="rounded-full bg-copper-100 px-2 py-0.5 font-semibold text-copper-600">
-                                    {bPhotos.length}{' '}
-                                    {bPhotos.length === 1 ? 'foto AR' : 'épocas AR'}
-                                  </span>
-                                  {dist !== null && (
-                                    <span className="font-mono text-ink-500">
-                                      {formatDistance(dist)}
-                                    </span>
-                                  )}
-                                  {isFav && (
-                                    <Heart className="ml-auto h-3.5 w-3.5 fill-copper-500 text-copper-500" />
-                                  )}
-                                </div>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </section>
-                  </div>
-                </div>
-              )}
+              {/* On mobile Guide tab, render catalog feed; on desktop, render catalog when no building selected */}
+              <div
+                className={`${
+                  selectedBuilding ? 'flex md:hidden' : 'flex'
+                } min-h-0 flex-1 flex-col`}
+              >
+                {renderCatalogFeed()}
+              </div>
             </aside>
 
-            {/* Right / Top Interactive Map Area */}
-            <section className="relative order-1 flex-1 md:order-2">
+            {/* Full-Height Interactive Map Area (100% height on mobile "Mapa" tab, right pane on desktop) */}
+            <section
+              className={`${
+                mobileTab === 'map' ? 'flex' : 'hidden'
+              } relative min-h-0 flex-1 flex-col md:flex`}
+            >
               <HeritageMap
                 city={activeCity}
                 buildings={cityBuildings}
@@ -798,7 +839,7 @@ export default function App() {
                 onSelectBuilding={handleSelectBuilding}
               />
 
-              {/* Map Top Floating Controls (GPS + Simulate in Bariloche) */}
+              {/* Map Top Floating Controls */}
               <div className="pointer-events-none absolute left-3 right-3 top-3 z-[500] flex flex-wrap items-start justify-between gap-2">
                 <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
                   <button
@@ -819,13 +860,13 @@ export default function App() {
                     }`}
                   >
                     <Compass className="h-3.5 w-3.5" />
-                    {simulatingBariloche ? 'Simulando en Bariloche' : 'Simular en sitio'}
+                    {simulatingBariloche ? 'En Bariloche' : 'Simular sitio'}
                   </button>
                 </div>
 
                 {/* Live Tour Synced Floating Banner */}
                 {liveSession && liveSession.status === 'active' && (
-                  <div className="pointer-events-auto max-w-sm rounded-2xl border border-pine-600/50 bg-pine-700/95 p-3 text-paper-50 shadow-editorial backdrop-blur">
+                  <div className="pointer-events-auto w-full max-w-sm rounded-2xl border border-pine-600/50 bg-pine-700/95 p-3 text-paper-50 shadow-editorial backdrop-blur">
                     <div className="flex items-center justify-between gap-2">
                       <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-emerald-300">
                         <Radio className="h-3.5 w-3.5 animate-pulse" />
@@ -844,7 +885,9 @@ export default function App() {
                       </button>
                     </div>
                     {liveSession.announcement && (
-                      <p className="mt-1 text-xs text-paper-100">{liveSession.announcement}</p>
+                      <p className="reading-copy mt-1 text-xs text-paper-100">
+                        {liveSession.announcement}
+                      </p>
                     )}
                     {liveSession.activeStopId && (
                       <div className="mt-2 flex items-center justify-between gap-2 rounded-xl bg-black/25 px-2.5 py-2">
@@ -871,8 +914,8 @@ export default function App() {
                 )}
               </div>
 
-              {/* Step-by-Step Tour HUD Card (Bottom of map) */}
-              {activeTour && stepByStepMode && activeStepBuilding && (
+              {/* Bottom Map Overlay: Step-by-Step Tour HUD OR Mobile Quick Swipeable Cards */}
+              {activeTour && stepByStepMode && activeStepBuilding ? (
                 <div className="pointer-events-auto absolute bottom-3 left-3 right-14 z-[500] max-w-md rounded-2xl border border-paper-300 bg-paper-50/95 p-3.5 shadow-editorial backdrop-blur">
                   <div className="flex items-center justify-between gap-2">
                     <span className="rounded-full bg-ink-900 px-2.5 py-0.5 font-mono text-[11px] font-bold text-copper-400">
@@ -888,7 +931,7 @@ export default function App() {
                       >
                         <MapPin className="h-3 w-3" />
                         {proximityMeters <= 35
-                          ? '¡Llegaste al punto!'
+                          ? '¡Llegaste!'
                           : `A ${formatDistance(proximityMeters)}`}
                       </span>
                     )}
@@ -898,19 +941,22 @@ export default function App() {
                     {activeStepBuilding.name}
                   </p>
 
-                  <div className="mt-2.5 flex items-center gap-2">
+                  <div className="mt-2.5 flex items-center gap-1.5">
                     <button
                       type="button"
                       disabled={currentStopIdx === 0}
-                      onClick={() => {
-                        const prevIdx = Math.max(0, currentStopIdx - 1);
-                        setCurrentStopIdx(prevIdx);
-                        const b = buildings.find((item) => item.id === activeTour.stopIds[prevIdx]);
-                        if (b) handleSelectBuilding(b);
-                      }}
+                      onClick={() => setCurrentStopIdx((i) => Math.max(0, i - 1))}
                       className="rounded-xl border border-paper-300 bg-paper-100 p-2 text-ink-700 disabled:opacity-40"
                     >
                       <ChevronLeft className="h-4 w-4" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleSelectBuilding(activeStepBuilding)}
+                      className="rounded-xl border border-paper-300 bg-paper-100 px-3 py-2 text-xs font-bold text-ink-900"
+                    >
+                      Ver ficha
                     </button>
 
                     <button
@@ -928,29 +974,153 @@ export default function App() {
                       className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-copper-500 px-3 py-2 text-xs font-bold text-paper-50 shadow hover:bg-copper-600"
                     >
                       <Camera className="h-4 w-4" />
-                      Abrir Cámara AR
+                      Cámara AR
                     </button>
 
                     <button
                       type="button"
                       disabled={currentStopIdx >= activeTour.stopIds.length - 1}
-                      onClick={() => {
-                        const nextIdx = Math.min(activeTour.stopIds.length - 1, currentStopIdx + 1);
-                        setCurrentStopIdx(nextIdx);
-                        const b = buildings.find((item) => item.id === activeTour.stopIds[nextIdx]);
-                        if (b) handleSelectBuilding(b);
-                      }}
+                      onClick={() =>
+                        setCurrentStopIdx((i) => Math.min(activeTour.stopIds.length - 1, i + 1))
+                      }
                       className="rounded-xl border border-paper-300 bg-paper-100 p-2 text-ink-700 disabled:opacity-40"
                     >
                       <ChevronRight className="h-4 w-4" />
                     </button>
                   </div>
                 </div>
+              ) : (
+                /* Mobile Quick-Peek Horizontal Carousel Over Map */
+                cityBuildings.length > 0 && (
+                  <div className="pointer-events-auto absolute bottom-3 left-0 right-0 z-[500] flex snap-x gap-2.5 overflow-x-auto px-3 pb-1 md:hidden">
+                    {cityBuildings.map((b) => {
+                      const bPhotos = photos.filter((p) => p.buildingId === b.id);
+                      return (
+                        <button
+                          key={b.id}
+                          type="button"
+                          onClick={() => handleSelectBuilding(b)}
+                          className="flex w-64 shrink-0 snap-start items-center gap-2.5 rounded-2xl border border-paper-300 bg-paper-50/95 p-2 text-left shadow-editorial backdrop-blur active:scale-[0.99]"
+                        >
+                          <img
+                            src={b.coverPhotoUrl}
+                            alt={b.name}
+                            className="h-14 w-16 shrink-0 rounded-xl object-cover"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <span className="font-mono text-[10px] font-bold text-copper-600">
+                              {b.yearBuilt} · {bPhotos.length} AR
+                            </span>
+                            <p className="truncate font-editorial text-base font-bold leading-tight text-ink-900">
+                              {b.name}
+                            </p>
+                            <p className="truncate text-[11px] text-ink-500">Tocá para leer reseña</p>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )
               )}
             </section>
+
+            {/* Mobile Full-Screen Building Detail Sheet (<md only; desktop renders inside sidebar) */}
+            {selectedBuilding && (
+              <div className="md:hidden">
+                <BuildingDrawer
+                  building={selectedBuilding}
+                  photos={selectedBuildingPhotos}
+                  selectedPhotoId={selectedPhoto?.id || null}
+                  userLocation={userLocation}
+                  isFavorite={favoriteIds.includes(selectedBuilding.id)}
+                  isVisited={visitedIds.includes(selectedBuilding.id)}
+                  isAdmin={isAdmin}
+                  onSelectPhoto={(p) => setSelectedPhotoId(p.id)}
+                  onOpenAR={(photo, calibratorMode = false) =>
+                    setArContext({ building: selectedBuilding, photo, calibratorMode })
+                  }
+                  onOpenTypography={() => setShowTypography(true)}
+                  onToggleFavorite={() => toggleFavoriteBuilding(selectedBuilding.id)}
+                  onMarkVisited={() =>
+                    markBuildingVisited(
+                      selectedBuilding.id,
+                      activeTour?.id,
+                      activeTour?.stopIds
+                    )
+                  }
+                  onClose={() => setSelectedBuildingId(null)}
+                />
+              </div>
+            )}
           </div>
         )}
       </main>
+
+      {/* Thumb-Friendly Mobile Bottom Navigation Bar */}
+      <nav
+        aria-label="Navegación principal móvil"
+        className="safe-bottom z-30 flex shrink-0 items-center justify-around border-t border-paper-300 bg-paper-50/95 px-2 pt-2 backdrop-blur md:hidden"
+      >
+        <button
+          type="button"
+          onClick={() => {
+            setView('explore');
+            setMobileTab('map');
+          }}
+          className={`flex flex-1 flex-col items-center gap-0.5 rounded-xl py-1 text-[11px] font-semibold transition ${
+            view === 'explore' && mobileTab === 'map' ? 'text-copper-600' : 'text-ink-500'
+          }`}
+        >
+          <MapIcon className="h-5 w-5" />
+          <span>Mapa</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setView('explore');
+            setMobileTab('guide');
+          }}
+          className={`flex flex-1 flex-col items-center gap-0.5 rounded-xl py-1 text-[11px] font-semibold transition ${
+            view === 'explore' && mobileTab === 'guide' ? 'text-copper-600' : 'text-ink-500'
+          }`}
+        >
+          <BookOpen className="h-5 w-5" />
+          <span>Guía y Tours</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            if (isGuide) {
+              setView('guide');
+            } else {
+              setShowJoinModal(true);
+            }
+          }}
+          className={`flex flex-1 flex-col items-center gap-0.5 rounded-xl py-1 text-[11px] font-semibold transition ${
+            view === 'guide' || liveSession?.status === 'active'
+              ? 'text-pine-700'
+              : 'text-ink-500'
+          }`}
+        >
+          <Radio className="h-5 w-5" />
+          <span>{isGuide ? 'Guía Vivo' : 'En Vivo'}</span>
+        </button>
+
+        {isAdmin && (
+          <button
+            type="button"
+            onClick={() => setView('admin')}
+            className={`flex flex-1 flex-col items-center gap-0.5 rounded-xl py-1 text-[11px] font-semibold transition ${
+              view === 'admin' ? 'text-copper-600' : 'text-ink-500'
+            }`}
+          >
+            <Settings className="h-5 w-5" />
+            <span>Admin</span>
+          </button>
+        )}
+      </nav>
 
       {/* Join Live Tour Modal */}
       {showJoinModal && (
@@ -976,7 +1146,7 @@ export default function App() {
                 <X className="h-5 w-5" />
               </button>
             </div>
-            <p className="text-xs text-ink-600">
+            <p className="reading-copy text-xs text-ink-600">
               Ingresá el código de 6 caracteres que te compartió el guía (o escaneá su QR directo con
               la cámara del teléfono).
             </p>
@@ -1000,6 +1170,9 @@ export default function App() {
           </form>
         </div>
       )}
+
+      {/* Variable Typography Control Sheet */}
+      {showTypography && <TypographySheet onClose={() => setShowTypography(false)} />}
 
       {/* Full-Screen AR Camera / On-Site Calibrator Overlay */}
       {arContext && (

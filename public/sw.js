@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'epoca-ar-shell-v1';
+const SHELL_CACHE = 'epoca-ar-shell-v2';
 const TOUR_MEDIA_CACHE = 'epoca-ar-media-v1';
 
 const APP_SHELL_URLS = [

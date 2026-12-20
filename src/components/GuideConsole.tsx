@@ -144,8 +144,7 @@ export const GuideConsole: React.FC<GuideConsoleProps> = ({
     try {
       const code = generateSessionCode();
       const firstStopId = tour.stopIds[0] || '';
-      const firstPhoto = photos.find((p) => p.buildingId === firstStopId);
-      const firstBuilding = buildings.find((b) => b.id === firstStopId);
+      const firstPhoto = photos.find((p) => p.buildingId === firstStopId && p.isPublished);
       const now = new Date().toISOString();
 
       const payload: LiveSession = {
@@ -159,8 +158,8 @@ export const GuideConsole: React.FC<GuideConsoleProps> = ({
         activeStopId: firstStopId,
         activePhotoId: firstPhoto?.id || '',
         shareGuideLocation: false,
-        guideLat: firstBuilding?.lat || 0,
-        guideLng: firstBuilding?.lng || 0,
+        guideLat: 0,
+        guideLng: 0,
         announcement: `Bienvenidos al recorrido "${tour.name}". ¡Seguí las paradas en tiempo real!`,
         announcementAt: now,
         createdAt: now,
@@ -196,6 +195,7 @@ export const GuideConsole: React.FC<GuideConsoleProps> = ({
     try {
       await updateDoc(doc(db, 'liveSessions', activeSession.sessionCode), {
         shareGuideLocation: nextVal,
+        ...(nextVal ? {} : { guideLat: 0, guideLng: 0 }),
         updatedAt: new Date().toISOString(),
       });
     } catch (err) {
