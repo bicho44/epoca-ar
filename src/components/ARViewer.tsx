@@ -34,12 +34,15 @@ import {
 import {
   checkWebXRArSupport,
   startWebXRWindowSession,
+  WebXRUnavailableError,
   type BlendMode,
   type WebXRWindowController,
 } from '../lib/webxrWindow';
 import type { Building, HistoricalPhoto } from '../types';
 import { GuideSilhouette } from './GuideSilhouette';
 import { SelfieMode } from './SelfieMode';
+
+const WEBXR_UNAVAILABLE_SESSION_KEY = 'epoca_ar_webxr_unavailable';
 
 interface ARViewerProps {
   building: Building;
@@ -115,6 +118,7 @@ export const ARViewer: React.FC<ARViewerProps> = ({
   const [webxrSupported, setWebxrSupported] = useState(false);
   const [webxrActive, setWebxrActive] = useState(false);
   const [webxrStarting, setWebxrStarting] = useState(false);
+  const [cameraRestartNonce, setCameraRestartNonce] = useState(0);
   const [xrHudVisible, setXrHudVisible] = useState(true);
   const [xrShowBlend, setXrShowBlend] = useState(false);
   const xrControllerRef = useRef<WebXRWindowController | null>(null);
@@ -167,9 +171,9 @@ export const ARViewer: React.FC<ARViewerProps> = ({
   const prevBuildingIdRef = useRef(building.id);
   const prevInitialPhotoIdRef = useRef(initialPhoto.id);
 
-  const showNotice = useCallback((msg: string) => {
+  const showNotice = useCallback((msg: string, durationMs = 3200) => {
     setToast(msg);
-    setTimeout(() => setToast((prev) => (prev === msg ? null : prev)), 3200);
+    setTimeout(() => setToast((prev) => (prev === msg ? null : prev)), durationMs);
   }, []);
 
   const flashSceneBadge = useCallback((label: string) => {
@@ -241,6 +245,14 @@ export const ARViewer: React.FC<ARViewerProps> = ({
 
   // Detect WebXR immersive-ar support (Samsung Galaxy Tab S9 in Chrome, etc.)
   useEffect(() => {
+    try {
+      if (window.sessionStorage.getItem(WEBXR_UNAVAILABLE_SESSION_KEY) === '1') {
+        setWebxrSupported(false);
+        return;
+      }
+    } catch {
+      // ignore storage errors
+    }
     let mounted = true;
     checkWebXRArSupport().then((supported) => {
       if (mounted) setWebxrSupported(supported);
@@ -493,11 +505,28 @@ export const ARViewer: React.FC<ARViewerProps> = ({
     } catch (err) {
       setWebxrActive(false);
       setWebxrStarting(false);
+      setCameraRestartNonce((n) => n + 1);
+      const isUnsupported =
+        (err instanceof WebXRUnavailableError && err.code === 'unsupported') ||
+        (err instanceof Error &&
+          (err.name === 'NotSupportedError' ||
+            err.message.toLowerCase().includes('not supported') ||
+            err.message.toLowerCase().includes('configuration')));
+      if (isUnsupported) {
+        setWebxrSupported(false);
+        try {
+          window.sessionStorage.setItem(WEBXR_UNAVAILABLE_SESSION_KEY, '1');
+        } catch {
+          // ignore storage errors
+        }
+      }
       const msg =
-        err instanceof Error
+        err instanceof WebXRUnavailableError
           ? err.message
-          : 'No se pudo iniciar ARCore 3D. Seguimos en modo cámara + giroscopio.';
-      showNotice(msg);
+          : isUnsupported
+            ? 'Este dispositivo no soporta anclaje 3D (ARCore). Seguimos en modo cámara.'
+            : 'No se pudo iniciar el anclaje 3D. Seguimos en modo cámara.';
+      showNotice(msg, 4800);
     }
   }, [
     webxrActive,
@@ -609,11 +638,12 @@ export const ARViewer: React.FC<ARViewerProps> = ({
     }
 
     startCamera();
+    void cameraRestartNonce;
     return () => {
       active = false;
       stopRearCamera();
     };
-  }, [cameraMode, switchingCamera, webxrActive, webxrStarting, stopRearCamera]);
+  }, [cameraMode, switchingCamera, webxrActive, webxrStarting, cameraRestartNonce, stopRearCamera]);
 
   // Landscape- and portrait-safe DeviceOrientation tracking
   const attachOrientationListener = useCallback(() => {

@@ -98,6 +98,49 @@ export interface StartWebXRWindowOptions {
   onError?: (msg: string) => void;
 }
 
+export type WebXRUnavailableCode = 'unsupported' | 'permission' | 'runtime';
+
+export class WebXRUnavailableError extends Error {
+  code: WebXRUnavailableCode;
+  constructor(code: WebXRUnavailableCode, message: string) {
+    super(message);
+    this.name = 'WebXRUnavailableError';
+    this.code = code;
+  }
+}
+
+function classifyWebXRError(err: unknown): WebXRUnavailableError {
+  const name = (err as { name?: string })?.name || '';
+  const raw = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
+  if (
+    name === 'NotAllowedError' ||
+    name === 'SecurityError' ||
+    raw.includes('permission') ||
+    raw.includes('denied')
+  ) {
+    return new WebXRUnavailableError(
+      'permission',
+      'Permiso de cámara o Realidad Aumentada bloqueado en Chrome. Seguimos en modo cámara.'
+    );
+  }
+  if (
+    name === 'NotSupportedError' ||
+    raw.includes('not supported') ||
+    raw.includes('configuration') ||
+    raw.includes('no xr') ||
+    raw.includes('arcore')
+  ) {
+    return new WebXRUnavailableError(
+      'unsupported',
+      'Este dispositivo no soporta anclaje 3D (ARCore). Seguimos en modo cámara.'
+    );
+  }
+  return new WebXRUnavailableError(
+    'runtime',
+    'No se pudo iniciar el anclaje 3D. Seguimos en modo cámara.'
+  );
+}
+
 const VERTEX_SHADER_SRC = `
   attribute vec2 aPos;
   attribute vec2 aUv;
@@ -349,19 +392,28 @@ export async function startWebXRWindowSession(
 ): Promise<WebXRWindowController> {
   const nav = navigator as NavigatorWithXR;
   if (!nav.xr) {
-    throw new Error('WebXR no está disponible en este navegador.');
+    throw new WebXRUnavailableError(
+      'unsupported',
+      'Este dispositivo no soporta anclaje 3D (ARCore). Seguimos en modo cámara.'
+    );
   }
 
   const sessionOptions: Record<string, unknown> = {
-    requiredFeatures: ['local'],
-    optionalFeatures: options.overlayRoot ? ['local-floor', 'dom-overlay'] : ['local-floor'],
+    optionalFeatures: options.overlayRoot
+      ? ['local', 'local-floor', 'dom-overlay']
+      : ['local', 'local-floor'],
   };
   if (options.overlayRoot) {
     sessionOptions.domOverlay = { root: options.overlayRoot };
   }
 
   // Request session immediately to preserve the user activation gesture in Chrome Android
-  const session = await nav.xr.requestSession('immersive-ar', sessionOptions);
+  let session: XRSessionLike;
+  try {
+    session = await nav.xr.requestSession('immersive-ar', sessionOptions);
+  } catch (err) {
+    throw classifyWebXRError(err);
+  }
 
   const canvas = document.createElement('canvas');
   const gl = (canvas.getContext('webgl2', {
@@ -395,7 +447,12 @@ export async function startWebXRWindowSession(
   const baseLayer = new LayerCtor(session, gl);
   session.updateRenderState({ baseLayer });
 
-  const refSpace = await session.requestReferenceSpace('local');
+  let refSpace: XRReferenceSpaceLike;
+  try {
+    refSpace = await session.requestReferenceSpace('local');
+  } catch {
+    refSpace = await session.requestReferenceSpace('viewer');
+  }
   const program = createProgram(gl, VERTEX_SHADER_SRC, FRAGMENT_SHADER_SRC);
 
   const posLoc = gl.getAttribLocation(program, 'aPos');
