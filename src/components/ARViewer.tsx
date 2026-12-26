@@ -1,14 +1,22 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import {
+  Anchor,
   Camera,
   Check,
   Compass,
   Download,
   Eye,
+  EyeOff,
   Lock,
+  Maximize,
+  Minimize,
+  Pause,
+  Play,
+  Radio,
   RotateCcw,
   Save,
   Sliders,
+  Sparkles,
   SplitSquareHorizontal,
   Unlock,
   X,
@@ -17,11 +25,18 @@ import { doc, updateDoc } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   cardinalDirectionEs,
+  computeCameraOrientationFromEuler,
   formatDistance,
   haversineMeters,
   shortestAngleDelta,
   type LatLng,
 } from '../lib/geo';
+import {
+  checkWebXRArSupport,
+  startWebXRWindowSession,
+  type BlendMode,
+  type WebXRWindowController,
+} from '../lib/webxrWindow';
 import type { Building, HistoricalPhoto } from '../types';
 import { GuideSilhouette } from './GuideSilhouette';
 import { SelfieMode } from './SelfieMode';
@@ -34,12 +49,21 @@ interface ARViewerProps {
   calibratorMode?: boolean;
   calibratorUid?: string;
   initialMode?: 'facade' | 'selfie';
+  initialCompareMode?: BlendMode;
+  kioskMode?: boolean;
+  liveGuideName?: string;
+  liveAnnouncement?: string;
+  onExitKiosk?: () => void;
   onClose: () => void;
   onCalibrated?: () => void;
 }
 
 interface OrientationPermissionEvent extends DeviceOrientationEvent {
   webkitCompassHeading?: number;
+}
+
+interface WakeLockSentinelLike {
+  release: () => Promise<void>;
 }
 
 export const ARViewer: React.FC<ARViewerProps> = ({
@@ -50,22 +74,43 @@ export const ARViewer: React.FC<ARViewerProps> = ({
   calibratorMode = false,
   calibratorUid,
   initialMode = 'facade',
+  initialCompareMode,
+  kioskMode = false,
+  liveGuideName,
+  liveAnnouncement,
+  onExitKiosk,
   onClose,
   onCalibrated,
 }) => {
+  const defaultCompareMode: BlendMode =
+    initialCompareMode || (kioskMode || window.innerWidth >= 768 ? 'portal' : 'fade');
+
   const [cameraMode, setCameraMode] = useState<'facade' | 'selfie'>(
-    calibratorMode ? 'facade' : initialMode
+    calibratorMode || kioskMode ? 'facade' : initialMode
   );
   const [switchingCamera, setSwitchingCamera] = useState(false);
   const [activePhoto, setActivePhoto] = useState<HistoricalPhoto>(initialPhoto);
-  const [compareMode, setCompareMode] = useState<'fade' | 'curtain'>('fade');
-  const [opacity, setOpacity] = useState(0.68);
+  const [compareMode, setCompareMode] = useState<BlendMode>(defaultCompareMode);
+  const [opacity, setOpacity] = useState(defaultCompareMode === 'portal' ? 0.86 : 0.72);
+  const [portalFeather, setPortalFeather] = useState(0.32);
   const [curtainPos, setCurtainPos] = useState(52);
-  const [showSilhouette, setShowSilhouette] = useState(true);
+  const [showSilhouette, setShowSilhouette] = useState(!kioskMode);
   const [sensorLocked, setSensorLocked] = useState(false);
   const [showTuning, setShowTuning] = useState(calibratorMode);
+  const [hudHidden, setHudHidden] = useState(false);
+  const [timeTravelPlaying, setTimeTravelPlaying] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [sceneBadge, setSceneBadge] = useState<string | null>(null);
 
-  // Camera state
+  // WebXR 3D ARCore state (Samsung Galaxy Tab S9 / compatible Android Chrome)
+  const [webxrSupported, setWebxrSupported] = useState(false);
+  const [webxrActive, setWebxrActive] = useState(false);
+  const [webxrStarting, setWebxrStarting] = useState(false);
+  const xrControllerRef = useRef<WebXRWindowController | null>(null);
+  const xrOverlayRef = useRef<HTMLDivElement | null>(null);
+
+  // Root container, camera video, stage
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const rearStreamRef = useRef<MediaStream | null>(null);
   const switchTimerRef = useRef<number | null>(null);
@@ -94,36 +139,206 @@ export const ARViewer: React.FC<ARViewerProps> = ({
   // Feedback / capture / saving
   const [toast, setToast] = useState<string | null>(null);
   const [savingCalibration, setSavingCalibration] = useState(false);
+  const sceneBadgeTimerRef = useRef<number | null>(null);
 
-  // Dragging state for 1-finger fine alignment
+  // Active pointers for 1-finger drag + 2-finger pinch-to-zoom
+  const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(
     null
   );
+  const pinchRef = useRef<{ startDist: number; startScale: number } | null>(null);
 
-  // Sync calibration parameters when switching eras in timeline
-  const selectEraPhoto = useCallback((photo: HistoricalPhoto) => {
-    setActivePhoto(photo);
-    setScale(photo.scale || 1);
-    setOffsetX(photo.offsetX || 0);
-    setOffsetY(photo.offsetY || 0);
-    setRollDeg(photo.rollDeg || 0);
-    setFovDeg(photo.fovDeg || 58);
-    setSkewX(photo.perspectiveSkewX || 0);
-    setSkewY(photo.perspectiveSkewY || 0);
-    setVantageLat(photo.vantageLat);
-    setVantageLng(photo.vantageLng);
-    setAzimuthDeg(photo.azimuthDeg);
-    setPitchDeg(photo.pitchDeg);
-    if (!sensorActive) {
-      setLiveHeading(photo.azimuthDeg);
-      setLivePitch(photo.pitchDeg);
-    }
-  }, [sensorActive]);
+  // Keep previous prop IDs so guide remote updates sync smoothly without overriding local era clicks
+  const prevBuildingIdRef = useRef(building.id);
+  const prevInitialPhotoIdRef = useRef(initialPhoto.id);
 
   const showNotice = useCallback((msg: string) => {
     setToast(msg);
     setTimeout(() => setToast((prev) => (prev === msg ? null : prev)), 3200);
   }, []);
+
+  const flashSceneBadge = useCallback((label: string) => {
+    setSceneBadge(label);
+    if (sceneBadgeTimerRef.current !== null) {
+      window.clearTimeout(sceneBadgeTimerRef.current);
+    }
+    sceneBadgeTimerRef.current = window.setTimeout(() => {
+      setSceneBadge(null);
+      sceneBadgeTimerRef.current = null;
+    }, 3400);
+  }, []);
+
+  // Sync calibration parameters when switching eras
+  const selectEraPhoto = useCallback(
+    (photo: HistoricalPhoto, announce = false) => {
+      setActivePhoto(photo);
+      setScale(photo.scale || 1);
+      setOffsetX(photo.offsetX || 0);
+      setOffsetY(photo.offsetY || 0);
+      setRollDeg(photo.rollDeg || 0);
+      setFovDeg(photo.fovDeg || 58);
+      setSkewX(photo.perspectiveSkewX || 0);
+      setSkewY(photo.perspectiveSkewY || 0);
+      setVantageLat(photo.vantageLat);
+      setVantageLng(photo.vantageLng);
+      setAzimuthDeg(photo.azimuthDeg);
+      setPitchDeg(photo.pitchDeg);
+      if (!sensorActive) {
+        setLiveHeading(photo.azimuthDeg);
+        setLivePitch(photo.pitchDeg);
+      }
+      if (xrControllerRef.current) {
+        void xrControllerRef.current.updatePhoto(photo.imageUrl);
+      }
+      if (announce) {
+        // Gentle fade-in feel when changing stop/era remotely
+        if (compareMode !== 'curtain') {
+          setOpacity(0.18);
+          window.requestAnimationFrame(() => {
+            window.requestAnimationFrame(() => {
+              setOpacity(compareMode === 'portal' ? 0.88 : 0.78);
+            });
+          });
+        }
+        flashSceneBadge(`${building.name} · ${photo.eraLabel}`);
+      }
+    },
+    [sensorActive, building.name, compareMode, flashSceneBadge]
+  );
+
+  // React to remote guide stop/photo updates without unmounting the camera or WebXR session
+  useEffect(() => {
+    const buildingChanged = prevBuildingIdRef.current !== building.id;
+    const photoChanged = prevInitialPhotoIdRef.current !== initialPhoto.id;
+    if (buildingChanged || photoChanged) {
+      prevBuildingIdRef.current = building.id;
+      prevInitialPhotoIdRef.current = initialPhoto.id;
+      selectEraPhoto(initialPhoto, true);
+    }
+  }, [building.id, initialPhoto, selectEraPhoto]);
+
+  // Keep kiosk mode locked to facade camera
+  useEffect(() => {
+    if (kioskMode && cameraMode !== 'facade') {
+      setCameraMode('facade');
+    }
+  }, [kioskMode, cameraMode]);
+
+  // Detect WebXR immersive-ar support (Samsung Galaxy Tab S9 in Chrome, etc.)
+  useEffect(() => {
+    let mounted = true;
+    checkWebXRArSupport().then((supported) => {
+      if (mounted) setWebxrSupported(supported);
+    });
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  // Push latest visual parameters to active WebXR 3D session in real time
+  useEffect(() => {
+    xrControllerRef.current?.updateParams({
+      compareMode,
+      opacity,
+      curtainPos,
+      scale,
+      offsetX,
+      offsetY,
+      rollDeg,
+      skewX,
+      skewY,
+      portalFeather,
+    });
+  }, [compareMode, opacity, curtainPos, scale, offsetX, offsetY, rollDeg, skewX, skewY, portalFeather]);
+
+  // Keep screen awake on tablet while AR viewer is open
+  useEffect(() => {
+    let sentinel: WakeLockSentinelLike | null = null;
+    let disposed = false;
+
+    const requestWake = async () => {
+      try {
+        const nav = navigator as Navigator & {
+          wakeLock?: { request: (type: 'screen') => Promise<WakeLockSentinelLike> };
+        };
+        if (nav.wakeLock && !disposed) {
+          sentinel = await nav.wakeLock.request('screen');
+        }
+      } catch {
+        // unsupported or battery saver active
+      }
+    };
+
+    void requestWake();
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void requestWake();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
+    return () => {
+      disposed = true;
+      document.removeEventListener('visibilitychange', onVisibility);
+      sentinel?.release().catch(() => {});
+    };
+  }, []);
+
+  // Sync fullscreen icon state
+  useEffect(() => {
+    const onFsChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  const toggleFullscreen = async () => {
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      } else if (rootRef.current?.requestFullscreen) {
+        await rootRef.current.requestFullscreen();
+      }
+    } catch {
+      showNotice('Tu navegador no permitió pantalla completa.');
+    }
+  };
+
+  // Prevent WebXR select events when tapping overlay UI controls
+  useEffect(() => {
+    const rootEl = xrOverlayRef.current;
+    if (!rootEl) return;
+    const stopXRSelect = (ev: Event) => {
+      ev.preventDefault();
+    };
+    rootEl.addEventListener('beforexrselect', stopXRSelect);
+    return () => {
+      rootEl.removeEventListener('beforexrselect', stopXRSelect);
+    };
+  }, []);
+
+  // Smooth animated "Viaje en el tiempo" (Hoy ↔ Época)
+  useEffect(() => {
+    if (!timeTravelPlaying) return;
+    let rafId = 0;
+    const startTs = performance.now();
+    const startOp = opacity;
+
+    const step = (now: number) => {
+      const elapsedSec = (now - startTs) / 1000;
+      // Smooth 7-second breathing cycle between present (0%) and past (94%)
+      const phase = Math.acos(Math.max(-1, Math.min(1, 1 - 2 * startOp))) / Math.PI;
+      const wave = 0.5 - 0.5 * Math.cos((elapsedSec * (2 * Math.PI)) / 7 + phase * Math.PI);
+      const nextOp = Number((wave * 0.94).toFixed(3));
+      setOpacity(nextOp);
+      rafId = window.requestAnimationFrame(step);
+    };
+
+    rafId = window.requestAnimationFrame(step);
+    return () => window.cancelAnimationFrame(rafId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [timeTravelPlaying]);
 
   const stopRearCamera = useCallback(() => {
     if (rearStreamRef.current) {
@@ -146,9 +361,81 @@ export const ARViewer: React.FC<ARViewerProps> = ({
     }
   }, []);
 
+  const stopWebXR = useCallback(async () => {
+    const ctrl = xrControllerRef.current;
+    xrControllerRef.current = null;
+    if (ctrl) {
+      await ctrl.stop();
+    }
+    setWebxrActive(false);
+    setWebxrStarting(false);
+  }, []);
+
+  const startWebXR = useCallback(async () => {
+    if (webxrActive || webxrStarting) return;
+    stopRearCamera();
+    setWebxrStarting(true);
+    try {
+      const overlayEl = xrOverlayRef.current;
+      const ctrl = await startWebXRWindowSession({
+        imageUrl: activePhoto.imageUrl,
+        overlayRoot: overlayEl,
+        params: {
+          compareMode,
+          opacity,
+          curtainPos,
+          scale,
+          offsetX,
+          offsetY,
+          rollDeg,
+          skewX,
+          skewY,
+          portalFeather,
+        },
+        onSessionEnded: () => {
+          xrControllerRef.current = null;
+          setWebxrActive(false);
+          setWebxrStarting(false);
+        },
+        onError: (msg) => showNotice(msg),
+      });
+      xrControllerRef.current = ctrl;
+      setWebxrActive(true);
+      setWebxrStarting(false);
+      showNotice('Escena anclada en 3D — mové la tablet para recorrer el edificio');
+    } catch (err) {
+      setWebxrActive(false);
+      setWebxrStarting(false);
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'No se pudo iniciar ARCore 3D. Seguimos en modo cámara + giroscopio.';
+      showNotice(msg);
+    }
+  }, [
+    webxrActive,
+    webxrStarting,
+    stopRearCamera,
+    activePhoto.imageUrl,
+    compareMode,
+    opacity,
+    curtainPos,
+    scale,
+    offsetX,
+    offsetY,
+    rollDeg,
+    skewX,
+    skewY,
+    portalFeather,
+    showNotice,
+  ]);
+
   const handleSwitchCameraMode = useCallback(
     (nextMode: 'facade' | 'selfie') => {
       if (nextMode === cameraMode || switchingCamera) return;
+      if (webxrActive) {
+        void stopWebXR();
+      }
       stopRearCamera();
       setSwitchingCamera(true);
       setCameraMode(nextMode);
@@ -160,7 +447,7 @@ export const ARViewer: React.FC<ARViewerProps> = ({
         switchTimerRef.current = null;
       }, 280);
     },
-    [cameraMode, switchingCamera, stopRearCamera]
+    [cameraMode, switchingCamera, webxrActive, stopWebXR, stopRearCamera]
   );
 
   useEffect(() => {
@@ -168,13 +455,17 @@ export const ARViewer: React.FC<ARViewerProps> = ({
       if (switchTimerRef.current !== null) {
         window.clearTimeout(switchTimerRef.current);
       }
+      if (sceneBadgeTimerRef.current !== null) {
+        window.clearTimeout(sceneBadgeTimerRef.current);
+      }
+      void stopWebXR();
       stopRearCamera();
     };
-  }, [stopRearCamera]);
+  }, [stopWebXR, stopRearCamera]);
 
-  // Start rear camera only when in Fachada AR mode (release cleanly for Selfie front camera)
+  // Start rear camera only when in Fachada AR mode and WebXR is NOT taking over the camera
   useEffect(() => {
-    if (cameraMode !== 'facade' || switchingCamera) return;
+    if (cameraMode !== 'facade' || switchingCamera || webxrActive || webxrStarting) return;
     let active = true;
 
     async function startCamera() {
@@ -183,6 +474,10 @@ export const ARViewer: React.FC<ARViewerProps> = ({
         return;
       }
       setCameraStatus('starting');
+      // Brief pause so ARCore/WebXR or selfie lens fully releases hardware
+      await new Promise((r) => setTimeout(r, 250));
+      if (!active) return;
+
       const attempts: MediaStreamConstraints[] = [
         {
           video: {
@@ -231,17 +526,31 @@ export const ARViewer: React.FC<ARViewerProps> = ({
       active = false;
       stopRearCamera();
     };
-  }, [cameraMode, switchingCamera, stopRearCamera]);
+  }, [cameraMode, switchingCamera, webxrActive, webxrStarting, stopRearCamera]);
 
-  // Check iOS DeviceOrientation permission requirement and attach listener
+  // Landscape- and portrait-safe DeviceOrientation tracking
   const attachOrientationListener = useCallback(() => {
     const handler = (ev: DeviceOrientationEvent) => {
       const ext = ev as OrientationPermissionEvent;
+      const hasEuler =
+        typeof ev.alpha === 'number' &&
+        !Number.isNaN(ev.alpha) &&
+        typeof ev.beta === 'number' &&
+        !Number.isNaN(ev.beta) &&
+        typeof ev.gamma === 'number' &&
+        !Number.isNaN(ev.gamma);
+
       let heading: number | null = null;
+      let pitch: number | null = null;
+
+      if (hasEuler) {
+        const computed = computeCameraOrientationFromEuler(ev.alpha!, ev.beta!, ev.gamma!);
+        heading = computed.headingDeg;
+        pitch = computed.pitchDeg;
+      }
+
       if (typeof ext.webkitCompassHeading === 'number' && !Number.isNaN(ext.webkitCompassHeading)) {
         heading = ext.webkitCompassHeading;
-      } else if (typeof ev.alpha === 'number' && !Number.isNaN(ev.alpha)) {
-        heading = (360 - ev.alpha) % 360;
       }
 
       if (heading !== null) {
@@ -252,10 +561,11 @@ export const ARViewer: React.FC<ARViewerProps> = ({
         });
       }
 
-      if (typeof ev.beta === 'number' && !Number.isNaN(ev.beta)) {
-        // Holding phone upright ≈ beta 90° -> pitch 0°
-        const pitch = Math.max(-45, Math.min(45, ev.beta - 90));
-        setLivePitch((prev) => prev + (pitch - prev) * 0.25);
+      if (pitch !== null) {
+        setLivePitch((prev) => prev + (pitch! - prev) * 0.25);
+      } else if (typeof ev.beta === 'number' && !Number.isNaN(ev.beta)) {
+        const fallbackPitch = Math.max(-45, Math.min(45, ev.beta - 90));
+        setLivePitch((prev) => prev + (fallbackPitch - prev) * 0.25);
       }
     };
 
@@ -317,28 +627,56 @@ export const ARViewer: React.FC<ARViewerProps> = ({
     ? haversineMeters(userLocation, { lat: vantageLat, lng: vantageLng })
     : null;
 
-  // Pointer drag for manual fine nudge
+  // 1-finger drag (pan) + 2-finger pinch-to-zoom for tablet comfort
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).closest('button, input')) return;
-    dragRef.current = {
-      startX: e.clientX,
-      startY: e.clientY,
-      origX: offsetX,
-      origY: offsetY,
-    };
+    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (pointersRef.current.size === 1) {
+      dragRef.current = {
+        startX: e.clientX,
+        startY: e.clientY,
+        origX: offsetX,
+        origY: offsetY,
+      };
+      pinchRef.current = null;
+    } else if (pointersRef.current.size === 2) {
+      const [p1, p2] = Array.from(pointersRef.current.values());
+      const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+      pinchRef.current = { startDist: Math.max(10, dist), startScale: scale };
+      dragRef.current = null;
+    }
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!dragRef.current || !stageRef.current) return;
-    const rect = stageRef.current.getBoundingClientRect();
-    const dx = (e.clientX - dragRef.current.startX) / rect.width;
-    const dy = (e.clientY - dragRef.current.startY) / rect.height;
-    setOffsetX(Math.max(-0.6, Math.min(0.6, Number((dragRef.current.origX + dx).toFixed(3)))));
-    setOffsetY(Math.max(-0.6, Math.min(0.6, Number((dragRef.current.origY + dy).toFixed(3)))));
+    if (!pointersRef.current.has(e.pointerId)) return;
+    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (pointersRef.current.size === 2 && pinchRef.current) {
+      const [p1, p2] = Array.from(pointersRef.current.values());
+      const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+      const ratio = dist / pinchRef.current.startDist;
+      setScale(Math.max(0.4, Math.min(2.4, Number((pinchRef.current.startScale * ratio).toFixed(2)))));
+      return;
+    }
+
+    if (pointersRef.current.size === 1 && dragRef.current && stageRef.current) {
+      const rect = stageRef.current.getBoundingClientRect();
+      const dx = (e.clientX - dragRef.current.startX) / rect.width;
+      const dy = (e.clientY - dragRef.current.startY) / rect.height;
+      setOffsetX(Math.max(-0.6, Math.min(0.6, Number((dragRef.current.origX + dx).toFixed(3)))));
+      setOffsetY(Math.max(-0.6, Math.min(0.6, Number((dragRef.current.origY + dy).toFixed(3)))));
+    }
   };
 
-  const handlePointerUp = () => {
-    dragRef.current = null;
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    pointersRef.current.delete(e.pointerId);
+    if (pointersRef.current.size < 2) {
+      pinchRef.current = null;
+    }
+    if (pointersRef.current.size === 0) {
+      dragRef.current = null;
+    }
   };
 
   const resetAlignment = () => {
@@ -350,6 +688,7 @@ export const ARViewer: React.FC<ARViewerProps> = ({
     setSkewY(activePhoto.perspectiveSkewY || 0);
     setLiveHeading(azimuthDeg);
     setLivePitch(pitchDeg);
+    xrControllerRef.current?.reanchor();
     showNotice('Encuadre restablecido a la calibración original');
   };
 
@@ -406,7 +745,7 @@ export const ARViewer: React.FC<ARViewerProps> = ({
     }
   };
 
-  // Composite live camera + aligned vintage photo into downloadable souvenir PNG
+  // Composite live camera + aligned vintage photo (with optional organic portal mask) into PNG
   const captureSouvenirPhoto = async () => {
     try {
       const canvas = document.createElement('canvas');
@@ -434,7 +773,7 @@ export const ARViewer: React.FC<ARViewerProps> = ({
         ctx.fillRect(0, 0, w, h);
       }
 
-      // 2. Historical photo layer with opacity or split-curtain clip
+      // 2. Historical photo layer with portal mask, opacity, or split curtain
       const histImg = await new Promise<HTMLImageElement>((resolve, reject) => {
         const img = new Image();
         img.crossOrigin = 'anonymous';
@@ -442,6 +781,38 @@ export const ARViewer: React.FC<ARViewerProps> = ({
         img.onerror = () => reject(new Error('No se pudo cargar la foto histórica para exportar.'));
         img.src = activePhoto.imageUrl;
       });
+
+      const fitScale = Math.min(w / histImg.width, h / histImg.height) * scale;
+      const drawW = histImg.width * fitScale;
+      const drawH = histImg.height * fitScale;
+      const cx = w / 2 + (translateXPct / 100) * w;
+      const cy = h / 2 + (translateYPct / 100) * h;
+
+      let layerSource: HTMLImageElement | HTMLCanvasElement = histImg;
+      if (compareMode === 'portal') {
+        const off = document.createElement('canvas');
+        off.width = Math.max(1, Math.round(drawW));
+        off.height = Math.max(1, Math.round(drawH));
+        const offCtx = off.getContext('2d');
+        if (offCtx) {
+          offCtx.drawImage(histImg, 0, 0, off.width, off.height);
+          offCtx.save();
+          offCtx.globalCompositeOperation = 'destination-in';
+          offCtx.translate(off.width / 2, off.height / 2);
+          offCtx.scale(off.width / 2, off.height / 2);
+          const innerStop = Math.max(0.2, 0.68 - portalFeather * 1.15);
+          const rg = offCtx.createRadialGradient(0, 0, innerStop, 0, 0, 0.98);
+          rg.addColorStop(0, 'rgba(0,0,0,1)');
+          rg.addColorStop(0.75, 'rgba(0,0,0,0.8)');
+          rg.addColorStop(1, 'rgba(0,0,0,0)');
+          offCtx.fillStyle = rg;
+          offCtx.beginPath();
+          offCtx.arc(0, 0, 1, 0, Math.PI * 2);
+          offCtx.fill();
+          offCtx.restore();
+          layerSource = off;
+        }
+      }
 
       ctx.save();
       if (compareMode === 'curtain') {
@@ -453,16 +824,10 @@ export const ARViewer: React.FC<ARViewerProps> = ({
         ctx.globalAlpha = opacity;
       }
 
-      const fitScale = Math.min(w / histImg.width, h / histImg.height) * scale;
-      const drawW = histImg.width * fitScale;
-      const drawH = histImg.height * fitScale;
-      const cx = w / 2 + (translateXPct / 100) * w;
-      const cy = h / 2 + (translateYPct / 100) * h;
-
       ctx.translate(cx, cy);
       ctx.rotate((rollDeg * Math.PI) / 180);
       ctx.transform(1, Math.tan((skewY * Math.PI) / 360), Math.tan((skewX * Math.PI) / 360), 1, 0, 0);
-      ctx.drawImage(histImg, -drawW / 2, -drawH / 2, drawW, drawH);
+      ctx.drawImage(layerSource, -drawW / 2, -drawH / 2, drawW, drawH);
       ctx.restore();
 
       if (compareMode === 'curtain') {
@@ -496,455 +861,741 @@ export const ARViewer: React.FC<ARViewerProps> = ({
     }
   };
 
+  const portalInnerPct = Math.round(Math.max(24, 62 - portalFeather * 100));
+  const portalMaskCss =
+    compareMode === 'portal'
+      ? `radial-gradient(ellipse 50% 50% at 50% 50%, rgba(0,0,0,1) ${portalInnerPct}%, rgba(0,0,0,0.8) ${Math.min(
+          84,
+          portalInnerPct + 16
+        )}%, rgba(0,0,0,0) 99%)`
+      : undefined;
+
+  const handleCloseAll = () => {
+    void stopWebXR();
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+    }
+    onClose();
+  };
+
+  const renderBlendModeToggle = (compact = false) => (
+    <div className="flex shrink-0 overflow-hidden rounded-lg border border-white/15 bg-white/5 text-xs">
+      {([
+        { id: 'portal', label: 'Portal' },
+        { id: 'fade', label: compact ? 'Opac.' : 'Opacidad' },
+        { id: 'curtain', label: 'Cortina' },
+      ] as const).map((m) => (
+        <button
+          key={m.id}
+          type="button"
+          onClick={() => setCompareMode(m.id)}
+          className={`px-2.5 py-1.5 font-medium transition ${
+            compareMode === m.id ? 'bg-copper-500 text-paper-50' : 'text-paper-200 hover:text-white'
+          }`}
+        >
+          {m.label}
+        </button>
+      ))}
+    </div>
+  );
+
   return (
-    <div className="fixed inset-0 z-[1200] flex h-[100dvh] flex-col bg-ink-900 text-paper-50 select-none">
-      {/* Top HUD */}
-      <div className="relative z-20 shrink-0 space-y-2 bg-gradient-to-b from-black/90 via-black/65 to-transparent px-3 pb-3 pt-3">
-        <div className="flex items-center justify-between gap-2">
-          <div className="min-w-0">
+    <div
+      ref={rootRef}
+      className="fixed inset-0 z-[1200] flex h-[100dvh] flex-col bg-ink-900 text-paper-50 select-none"
+    >
+      {/* Dedicated WebXR DOM Overlay HUD (shown over live ARCore passthrough on Tab S9 Chrome) */}
+      <div
+        ref={xrOverlayRef}
+        className={
+          webxrActive
+            ? 'pointer-events-none fixed inset-0 z-[1300] flex flex-col justify-between p-3 sm:p-5'
+            : 'pointer-events-none hidden'
+        }
+      >
+        <div className="pointer-events-auto flex items-start justify-between gap-2">
+          <div className="max-w-lg rounded-2xl border border-white/15 bg-black/65 px-3.5 py-2.5 backdrop-blur">
             <div className="flex flex-wrap items-center gap-1.5">
-              {calibratorMode ? (
-                <span className="rounded-full bg-copper-500 px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider text-paper-50">
-                  Modo Calibrador
-                </span>
-              ) : (
-                <span className="rounded-full bg-white/15 px-2.5 py-0.5 font-mono text-[11px] text-copper-400">
-                  {activePhoto.year}
-                </span>
-              )}
-              {cameraMode === 'facade' && (
-                <span
-                  className={`flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[11px] ${
-                    isAligned
-                      ? 'bg-emerald-500/25 text-emerald-300'
-                      : 'bg-amber-500/25 text-amber-200'
-                  }`}
-                >
-                  <Compass className="h-3 w-3" />
-                  {Math.round(liveHeading)}° → {azimuthDeg}° {cardinalDirectionEs(azimuthDeg)}
+              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/25 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-emerald-200">
+                <Anchor className="h-3 w-3" />
+                3D ARCore Anclado
+              </span>
+              <span className="rounded-full bg-white/15 px-2 py-0.5 font-mono text-[11px] text-copper-400">
+                {activePhoto.year}
+              </span>
+              {kioskMode && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-pine-700/90 px-2 py-0.5 text-[10px] font-semibold text-emerald-200">
+                  <Radio className="h-3 w-3 animate-pulse" />
+                  Kiosco {liveGuideName ? `· ${liveGuideName}` : 'en vivo'}
                 </span>
               )}
             </div>
-            <h2 className="truncate font-editorial text-xl font-bold">{building.name}</h2>
-            {cameraMode === 'facade' && (
-              <p className="truncate text-[11px] text-paper-200/80">
-                {distToVantage !== null
-                  ? `A ${formatDistance(distToVantage)} del punto de toma`
-                  : `Orientá la cámara al ${azimuthDeg}° ${cardinalDirectionEs(azimuthDeg)}`}
-                {cameraStatus === 'simulated' ? ' · Simulador de cámara activo' : ''}
-              </p>
+            <h2 className="mt-0.5 font-editorial text-lg font-bold text-paper-50 sm:text-xl">
+              {building.name}
+            </h2>
+            {kioskMode && liveAnnouncement && (
+              <p className="mt-1 line-clamp-2 text-xs text-paper-100/90">{liveAnnouncement}</p>
             )}
           </div>
 
-          <button
-            type="button"
-            onClick={onClose}
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-black/55 text-paper-50 ring-1 ring-white/20 hover:bg-black/80"
-            title="Salir de Realidad Aumentada"
-          >
-            <X className="h-5 w-5" />
-          </button>
-        </div>
-
-        {/* Mode Switcher: Fachada AR vs Selfie de Época */}
-        {!calibratorMode && (
-          <div className="mx-auto flex w-full max-w-xs rounded-2xl border border-white/15 bg-black/55 p-1 text-xs backdrop-blur">
+          <div className="flex items-center gap-2">
             <button
               type="button"
-              disabled={switchingCamera}
-              onClick={() => handleSwitchCameraMode('facade')}
-              className={`flex-1 rounded-xl px-3 py-1.5 font-semibold transition ${
-                cameraMode === 'facade'
-                  ? 'bg-copper-500 text-paper-50 shadow'
-                  : 'text-paper-200 hover:text-white'
-              }`}
+              onClick={() => {
+                xrControllerRef.current?.reanchor();
+                showNotice('Re-anclado frente a tu mirada');
+              }}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-copper-500 px-3 py-2 text-xs font-bold text-paper-50 shadow-lg"
             >
-              Fachada AR
+              <Anchor className="h-3.5 w-3.5" />
+              Re-anclar
             </button>
             <button
               type="button"
-              disabled={switchingCamera}
-              onClick={() => handleSwitchCameraMode('selfie')}
-              className={`flex-1 rounded-xl px-3 py-1.5 font-semibold transition ${
-                cameraMode === 'selfie'
-                  ? 'bg-copper-500 text-paper-50 shadow'
-                  : 'text-paper-200 hover:text-white'
-              }`}
+              onClick={() => void stopWebXR()}
+              className="inline-flex h-9 items-center gap-1 rounded-xl bg-black/75 px-3 text-xs font-semibold text-paper-50 ring-1 ring-white/25"
             >
-              Selfie de Época
+              <X className="h-4 w-4" />
+              Salir 3D
             </button>
           </div>
-        )}
+        </div>
+
+        <div className="pointer-events-auto mx-auto w-full max-w-2xl space-y-2 rounded-2xl border border-white/15 bg-black/70 p-3 backdrop-blur">
+          {photos.length > 1 && (
+            <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
+              {photos.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => selectEraPhoto(p, true)}
+                  className={`shrink-0 rounded-full px-3 py-1 text-xs font-semibold transition ${
+                    p.id === activePhoto.id
+                      ? 'bg-copper-500 text-paper-50'
+                      : 'bg-white/10 text-paper-200'
+                  }`}
+                >
+                  {p.eraLabel}
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            {renderBlendModeToggle(true)}
+
+            {compareMode === 'curtain' ? (
+              <input
+                type="range"
+                min={5}
+                max={95}
+                step={1}
+                value={curtainPos}
+                onChange={(e) => setCurtainPos(Number(e.target.value))}
+                className="editorial-range min-w-[100px] flex-1"
+                aria-label="Posición de cortina"
+              />
+            ) : (
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.02}
+                value={opacity}
+                onChange={(e) => {
+                  setTimeTravelPlaying(false);
+                  setOpacity(Number(e.target.value));
+                }}
+                className="editorial-range min-w-[100px] flex-1"
+                aria-label="Fusión Hoy y Época"
+              />
+            )}
+
+            <button
+              type="button"
+              onClick={() => setTimeTravelPlaying((v) => !v)}
+              className={`inline-flex shrink-0 items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-semibold ${
+                timeTravelPlaying ? 'bg-copper-500 text-paper-50' : 'bg-white/15 text-paper-50'
+              }`}
+            >
+              {timeTravelPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+              {timeTravelPlaying ? 'Pausar' : 'Viaje'}
+            </button>
+          </div>
+        </div>
       </div>
+
+      {/* Top HUD */}
+      {!hudHidden && (
+        <div
+          className={`relative z-20 shrink-0 space-y-2 bg-gradient-to-b from-black/88 via-black/58 to-transparent px-3 pt-2.5 ${
+            kioskMode ? 'pb-2' : 'pb-3'
+          }`}
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {calibratorMode ? (
+                  <span className="rounded-full bg-copper-500 px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider text-paper-50">
+                    Modo Calibrador
+                  </span>
+                ) : kioskMode ? (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-pine-700 px-2.5 py-0.5 text-[11px] font-bold text-emerald-200">
+                    <Radio className="h-3 w-3 animate-pulse" />
+                    Ventana Guiada {liveGuideName ? `· ${liveGuideName}` : ''}
+                  </span>
+                ) : (
+                  <span className="rounded-full bg-white/15 px-2.5 py-0.5 font-mono text-[11px] text-copper-400">
+                    {activePhoto.year}
+                  </span>
+                )}
+
+                {kioskMode && (
+                  <span className="rounded-full bg-white/15 px-2 py-0.5 font-mono text-[11px] text-copper-400">
+                    {activePhoto.year}
+                  </span>
+                )}
+
+                {cameraMode === 'facade' && (
+                  <span
+                    className={`flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[11px] ${
+                      isAligned
+                        ? 'bg-emerald-500/25 text-emerald-300'
+                        : 'bg-amber-500/25 text-amber-200'
+                    }`}
+                  >
+                    <Compass className="h-3 w-3" />
+                    {Math.round(liveHeading)}° → {azimuthDeg}° {cardinalDirectionEs(azimuthDeg)}
+                  </span>
+                )}
+              </div>
+
+              <h2 className="truncate font-editorial text-xl font-bold leading-tight sm:text-2xl">
+                {building.name}
+              </h2>
+
+              {cameraMode === 'facade' && (
+                <p className="truncate text-[11px] text-paper-200/85">
+                  {kioskMode && liveAnnouncement
+                    ? liveAnnouncement
+                    : distToVantage !== null
+                      ? `A ${formatDistance(distToVantage)} del punto de toma`
+                      : `Orientá la cámara al ${azimuthDeg}° ${cardinalDirectionEs(azimuthDeg)}`}
+                  {cameraStatus === 'simulated' ? ' · Simulador de cámara activo' : ''}
+                </p>
+              )}
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1.5">
+              {kioskMode && cameraMode === 'facade' && (
+                <button
+                  type="button"
+                  onClick={() => setHudHidden(true)}
+                  className="flex h-9 items-center gap-1 rounded-full bg-black/55 px-3 text-xs font-semibold text-paper-100 ring-1 ring-white/20 hover:bg-black/80"
+                  title="Ocultar controles para vista 100% limpia"
+                >
+                  <EyeOff className="h-4 w-4" />
+                  <span className="hidden sm:inline">Limpiar</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={toggleFullscreen}
+                className="flex h-9 w-9 items-center justify-center rounded-full bg-black/55 text-paper-50 ring-1 ring-white/20 hover:bg-black/80"
+                title={isFullscreen ? 'Salir de pantalla completa' : 'Pantalla completa'}
+              >
+                {isFullscreen ? <Minimize className="h-4 w-4" /> : <Maximize className="h-4 w-4" />}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (kioskMode && onExitKiosk) {
+                    void stopWebXR();
+                    if (document.fullscreenElement) {
+                      document.exitFullscreen().catch(() => {});
+                    }
+                    onExitKiosk();
+                  } else {
+                    handleCloseAll();
+                  }
+                }}
+                className="flex h-9 w-9 items-center justify-center rounded-full bg-black/55 text-paper-50 ring-1 ring-white/20 hover:bg-black/80"
+                title={kioskMode ? 'Salir del modo Tablet Kiosco' : 'Salir de Realidad Aumentada'}
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+          </div>
+
+          {/* Mode Switcher: Fachada AR vs Selfie de Época (hidden in kiosk & calibrator modes) */}
+          {!calibratorMode && !kioskMode && (
+            <div className="mx-auto flex w-full max-w-xs rounded-2xl border border-white/15 bg-black/55 p-1 text-xs backdrop-blur">
+              <button
+                type="button"
+                disabled={switchingCamera}
+                onClick={() => handleSwitchCameraMode('facade')}
+                className={`flex-1 rounded-xl px-3 py-1.5 font-semibold transition ${
+                  cameraMode === 'facade'
+                    ? 'bg-copper-500 text-paper-50 shadow'
+                    : 'text-paper-200 hover:text-white'
+                }`}
+              >
+                Ventana AR
+              </button>
+              <button
+                type="button"
+                disabled={switchingCamera}
+                onClick={() => handleSwitchCameraMode('selfie')}
+                className={`flex-1 rounded-xl px-3 py-1.5 font-semibold transition ${
+                  cameraMode === 'selfie'
+                    ? 'bg-copper-500 text-paper-50 shadow'
+                    : 'text-paper-200 hover:text-white'
+                }`}
+              >
+                Selfie de Época
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Restore button when HUD is hidden in clean tablet viewing mode */}
+      {hudHidden && cameraMode === 'facade' && (
+        <button
+          type="button"
+          onClick={() => setHudHidden(false)}
+          className="fixed right-3 top-3 z-[1250] inline-flex items-center gap-1.5 rounded-full bg-black/55 px-3.5 py-2 text-xs font-semibold text-paper-50 ring-1 ring-white/25 backdrop-blur hover:bg-black/80"
+        >
+          <Eye className="h-4 w-4 text-copper-400" />
+          Controles
+        </button>
+      )}
 
       {switchingCamera ? (
         <div className="flex flex-1 items-center justify-center bg-ink-900 text-sm font-semibold text-paper-200">
           Cambiando de cámara...
         </div>
-      ) : cameraMode === 'selfie' && !calibratorMode ? (
+      ) : cameraMode === 'selfie' && !calibratorMode && !kioskMode ? (
         <SelfieMode
           building={building}
           photos={photos}
           activePhoto={activePhoto}
-          onSelectPhoto={selectEraPhoto}
+          onSelectPhoto={(p) => selectEraPhoto(p, false)}
         />
       ) : (
         <>
-      {/* Main Camera & 3D AR Projection Stage */}
-      <div
-        ref={stageRef}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
-        onPointerCancel={handlePointerUp}
-        className="relative flex-1 touch-none overflow-hidden bg-black"
-      >
-        {/* Live Camera Video */}
-        <video
-          ref={videoRef}
-          playsInline
-          muted
-          autoPlay
-          className={`absolute inset-0 h-full w-full object-cover ${
-            cameraStatus === 'live' ? 'opacity-100' : 'opacity-0'
-          }`}
-        />
-
-        {/* Desktop / No-camera scenic viewfinder simulation */}
-        {cameraStatus === 'simulated' && (
-          <div className="absolute inset-0 bg-[radial-gradient(circle_at_50%_35%,#4a433b_0%,#25201b_70%,#15120f_100%)]">
-            <div
-              className="absolute inset-0 opacity-20"
-              style={{
-                backgroundImage:
-                  'linear-gradient(to right, rgba(245,230,211,0.22) 1px, transparent 1px), linear-gradient(to bottom, rgba(245,230,211,0.22) 1px, transparent 1px)',
-                backgroundSize: '48px 48px',
-              }}
-            />
-            <div className="pointer-events-none absolute bottom-4 left-1/2 -translate-x-1/2 rounded-full bg-black/60 px-3 py-1 text-[11px] text-paper-200 backdrop-blur">
-              Vista simulada (en celular usa tu cámara trasera) · Arrastrá para ajustar encuadre
-            </div>
-          </div>
-        )}
-
-        {/* 3D Perspective-Projected Historical Photo Layer */}
-        <div
-          className="pointer-events-none absolute inset-0 flex items-center justify-center overflow-hidden"
-          style={{
-            perspective: `${Math.round(700 + (90 - fovDeg) * 8)}px`,
-            clipPath:
-              compareMode === 'curtain'
-                ? `inset(0 ${Math.max(0, 100 - curtainPos)}% 0 0)`
-                : undefined,
-          }}
-        >
-          <img
-            src={activePhoto.imageUrl}
-            alt={activePhoto.title}
-            draggable={false}
-            className="max-h-full max-w-full object-contain shadow-2xl transition-transform duration-75 will-change-transform"
-            style={{
-              opacity: compareMode === 'fade' ? opacity : 0.96,
-              transform: `translate3d(${translateXPct}%, ${translateYPct}%, 0) rotateY(${rotateYDeg}deg) rotateX(${rotateXDeg}deg) rotateZ(${rollDeg}deg) scale(${scale})`,
-            }}
-          />
-        </div>
-
-        {/* Split Curtain Divider Line */}
-        {compareMode === 'curtain' && (
+          {/* Main Camera & 3D AR Projection Stage */}
           <div
-            className="pointer-events-none absolute bottom-0 top-0 z-10 w-0.5 bg-paper-50 shadow-[0_0_12px_rgba(0,0,0,0.9)]"
-            style={{ left: `${curtainPos}%` }}
+            ref={stageRef}
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerUp}
+            className="relative flex-1 touch-none overflow-hidden bg-black"
           >
-            <div className="absolute left-1/2 top-1/2 flex h-9 w-9 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-paper-50 bg-ink-900/90 text-copper-400 shadow-lg">
-              <SplitSquareHorizontal className="h-4 w-4" />
-            </div>
-            <span className="absolute left-2 top-3 rounded bg-black/70 px-1.5 py-0.5 font-mono text-[10px] uppercase">
-              Hoy
-            </span>
-            <span className="absolute right-2 top-3 rounded bg-copper-600/90 px-1.5 py-0.5 font-mono text-[10px] uppercase">
-              {activePhoto.year}
-            </span>
-          </div>
-        )}
-
-        {/* Architectural Guide Silhouette */}
-        {showSilhouette && <GuideSilhouette preset={activePhoto.guidePreset} aligned={isAligned} />}
-
-        {/* Alignment Direction Hint */}
-        {!sensorLocked && Math.abs(headingDelta) > 14 && (
-          <div className="pointer-events-none absolute left-1/2 top-3 z-20 -translate-x-1/2 rounded-full bg-black/70 px-3.5 py-1.5 text-xs font-medium text-amber-200 backdrop-blur">
-            Girando {headingDelta > 0 ? 'a la derecha →' : '← a la izquierda'} (
-            {Math.abs(Math.round(headingDelta))}°)
-          </div>
-        )}
-
-        {/* iOS Sensor Permission Prompt */}
-        {needsIOSPermission && (
-          <button
-            type="button"
-            onClick={requestIOSCompass}
-            className="absolute left-1/2 top-14 z-20 -translate-x-1/2 rounded-full bg-copper-500 px-4 py-2 text-xs font-semibold text-paper-50 shadow-lg hover:bg-copper-600"
-          >
-            Activar brújula y giroscopio (iOS)
-          </button>
-        )}
-
-        {/* Toast feedback */}
-        {toast && (
-          <div className="absolute bottom-5 left-1/2 z-30 -translate-x-1/2 rounded-full bg-pine-700 px-4 py-2 text-xs font-semibold text-paper-50 shadow-xl">
-            {toast}
-          </div>
-        )}
-      </div>
-
-      {/* Bottom Controls Dock */}
-      <div className="relative z-20 space-y-2.5 border-t border-white/10 bg-ink-900/95 px-3 pb-4 pt-3 backdrop-blur">
-        {/* Era timeline selector */}
-        {photos.length > 1 && (
-          <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
-            {photos.map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                onClick={() => selectEraPhoto(p)}
-                className={`shrink-0 rounded-full px-3 py-1 text-xs font-semibold transition ${
-                  p.id === activePhoto.id
-                    ? 'bg-copper-500 text-paper-50'
-                    : 'bg-white/10 text-paper-200 hover:bg-white/20'
-                }`}
-              >
-                {p.eraLabel}
-              </button>
-            ))}
-          </div>
-        )}
-
-        {/* Fade / Curtain Primary Slider */}
-        <div className="flex items-center gap-3">
-          <div className="flex overflow-hidden rounded-lg border border-white/15 bg-white/5 text-xs">
-            <button
-              type="button"
-              onClick={() => setCompareMode('fade')}
-              className={`px-2.5 py-1.5 font-medium ${
-                compareMode === 'fade' ? 'bg-copper-500 text-paper-50' : 'text-paper-200'
+            {/* Live Camera Video */}
+            <video
+              ref={videoRef}
+              playsInline
+              muted
+              autoPlay
+              className={`absolute inset-0 h-full w-full object-cover ${
+                cameraStatus === 'live' ? 'opacity-100' : 'opacity-0'
               }`}
-            >
-              Opacidad
-            </button>
-            <button
-              type="button"
-              onClick={() => setCompareMode('curtain')}
-              className={`px-2.5 py-1.5 font-medium ${
-                compareMode === 'curtain' ? 'bg-copper-500 text-paper-50' : 'text-paper-200'
-              }`}
-            >
-              Cortina
-            </button>
-          </div>
-
-          {compareMode === 'fade' ? (
-            <input
-              type="range"
-              min={0}
-              max={1}
-              step={0.02}
-              value={opacity}
-              onChange={(e) => setOpacity(Number(e.target.value))}
-              className="editorial-range flex-1"
-              aria-label="Opacidad de foto histórica"
             />
-          ) : (
-            <input
-              type="range"
-              min={5}
-              max={95}
-              step={1}
-              value={curtainPos}
-              onChange={(e) => setCurtainPos(Number(e.target.value))}
-              className="editorial-range flex-1"
-              aria-label="Posición de cortina antes y después"
-            />
-          )}
 
-          <span className="w-10 text-right font-mono text-xs text-paper-200">
-            {compareMode === 'fade' ? `${Math.round(opacity * 100)}%` : `${curtainPos}%`}
-          </span>
-        </div>
-
-        {/* Fine-Tuning & Perspective Controls Drawer */}
-        {showTuning && (
-          <div className="space-y-2 rounded-2xl border border-white/10 bg-black/45 p-3 text-xs">
-            <div className="grid grid-cols-2 gap-3">
-              <label className="space-y-1">
-                <div className="flex justify-between text-paper-200">
-                  <span>Zoom / Escala</span>
-                  <span className="font-mono">{scale.toFixed(2)}x</span>
-                </div>
-                <input
-                  type="range"
-                  min={0.4}
-                  max={2.2}
-                  step={0.02}
-                  value={scale}
-                  onChange={(e) => setScale(Number(e.target.value))}
-                  className="editorial-range w-full"
+            {/* Desktop / No-camera scenic viewfinder simulation */}
+            {cameraStatus === 'simulated' && (
+              <div className="absolute inset-0 bg-[radial-gradient(circle_at_50%_35%,#4a433b_0%,#25201b_70%,#15120f_100%)]">
+                <div
+                  className="absolute inset-0 opacity-20"
+                  style={{
+                    backgroundImage:
+                      'linear-gradient(to right, rgba(245,230,211,0.22) 1px, transparent 1px), linear-gradient(to bottom, rgba(245,230,211,0.22) 1px, transparent 1px)',
+                    backgroundSize: '48px 48px',
+                  }}
                 />
-              </label>
-
-              <label className="space-y-1">
-                <div className="flex justify-between text-paper-200">
-                  <span>Rotación (Roll)</span>
-                  <span className="font-mono">{rollDeg.toFixed(1)}°</span>
+                <div className="pointer-events-none absolute bottom-4 left-1/2 -translate-x-1/2 rounded-full bg-black/60 px-3 py-1 text-[11px] text-paper-200 backdrop-blur">
+                  Vista simulada · En tablet o celular usa tu cámara trasera
                 </div>
-                <input
-                  type="range"
-                  min={-25}
-                  max={25}
-                  step={0.5}
-                  value={rollDeg}
-                  onChange={(e) => setRollDeg(Number(e.target.value))}
-                  className="editorial-range w-full"
-                />
-              </label>
-
-              <label className="space-y-1">
-                <div className="flex justify-between text-paper-200">
-                  <span>Perspectiva Horiz.</span>
-                  <span className="font-mono">{skewX.toFixed(1)}°</span>
-                </div>
-                <input
-                  type="range"
-                  min={-30}
-                  max={30}
-                  step={0.5}
-                  value={skewX}
-                  onChange={(e) => setSkewX(Number(e.target.value))}
-                  className="editorial-range w-full"
-                />
-              </label>
-
-              <label className="space-y-1">
-                <div className="flex justify-between text-paper-200">
-                  <span>Perspectiva Vert.</span>
-                  <span className="font-mono">{skewY.toFixed(1)}°</span>
-                </div>
-                <input
-                  type="range"
-                  min={-30}
-                  max={30}
-                  step={0.5}
-                  value={skewY}
-                  onChange={(e) => setSkewY(Number(e.target.value))}
-                  className="editorial-range w-full"
-                />
-              </label>
-            </div>
-
-            {!sensorActive && (
-              <label className="block space-y-1 border-t border-white/10 pt-2">
-                <div className="flex justify-between text-paper-200">
-                  <span>Simular giro de brújula (escritorio)</span>
-                  <span className="font-mono">{Math.round(liveHeading)}°</span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={359}
-                  step={1}
-                  value={Math.round(liveHeading)}
-                  onChange={(e) => setLiveHeading(Number(e.target.value))}
-                  className="editorial-range w-full"
-                />
-              </label>
+              </div>
             )}
 
-            {calibratorMode && (
-              <div className="flex flex-wrap items-center gap-2 border-t border-white/10 pt-2">
-                <button
-                  type="button"
-                  onClick={captureCurrentSensorsForCalibration}
-                  className="flex items-center gap-1.5 rounded-lg bg-white/10 px-3 py-1.5 font-semibold text-paper-50 hover:bg-white/20"
-                >
-                  <Compass className="h-3.5 w-3.5 text-copper-400" />
-                  Capturar GPS y rumbo actuales
-                </button>
-                <button
-                  type="button"
-                  disabled={savingCalibration}
-                  onClick={saveFieldCalibration}
-                  className="ml-auto flex items-center gap-1.5 rounded-lg bg-copper-500 px-3.5 py-1.5 font-semibold text-paper-50 hover:bg-copper-600 disabled:opacity-50"
-                >
-                  {savingCalibration ? (
-                    <Check className="h-3.5 w-3.5 animate-pulse" />
-                  ) : (
-                    <Save className="h-3.5 w-3.5" />
-                  )}
-                  {savingCalibration ? 'Guardando...' : 'Guardar calibración'}
-                </button>
+            {/* 3D Perspective-Projected Historical Photo Layer (with organic Portal blending) */}
+            <div
+              className="pointer-events-none absolute inset-0 flex items-center justify-center overflow-hidden"
+              style={{
+                perspective: `${Math.round(700 + (90 - fovDeg) * 8)}px`,
+                clipPath:
+                  compareMode === 'curtain'
+                    ? `inset(0 ${Math.max(0, 100 - curtainPos)}% 0 0)`
+                    : undefined,
+              }}
+            >
+              <img
+                src={activePhoto.imageUrl}
+                alt={activePhoto.title}
+                draggable={false}
+                className={`max-h-full max-w-full object-contain transition-[transform,opacity] duration-150 will-change-transform ${
+                  compareMode === 'portal' ? 'shadow-none' : 'shadow-2xl'
+                }`}
+                style={{
+                  opacity: compareMode === 'curtain' ? 0.96 : opacity,
+                  maskImage: portalMaskCss,
+                  WebkitMaskImage: portalMaskCss,
+                  transform: `translate3d(${translateXPct}%, ${translateYPct}%, 0) rotateY(${rotateYDeg}deg) rotateX(${rotateXDeg}deg) rotateZ(${rollDeg}deg) scale(${scale})`,
+                }}
+              />
+            </div>
+
+            {/* Split Curtain Divider Line */}
+            {compareMode === 'curtain' && (
+              <div
+                className="pointer-events-none absolute bottom-0 top-0 z-10 w-0.5 bg-paper-50 shadow-[0_0_12px_rgba(0,0,0,0.9)]"
+                style={{ left: `${curtainPos}%` }}
+              >
+                <div className="absolute left-1/2 top-1/2 flex h-9 w-9 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-paper-50 bg-ink-900/90 text-copper-400 shadow-lg">
+                  <SplitSquareHorizontal className="h-4 w-4" />
+                </div>
+                <span className="absolute left-2 top-3 rounded bg-black/70 px-1.5 py-0.5 font-mono text-[10px] uppercase">
+                  Hoy
+                </span>
+                <span className="absolute right-2 top-3 rounded bg-copper-600/90 px-1.5 py-0.5 font-mono text-[10px] uppercase">
+                  {activePhoto.year}
+                </span>
+              </div>
+            )}
+
+            {/* Architectural Guide Silhouette */}
+            {showSilhouette && !hudHidden && (
+              <GuideSilhouette preset={activePhoto.guidePreset} aligned={isAligned} />
+            )}
+
+            {/* Scene Transition Badge (remote stop/era change) */}
+            {sceneBadge && (
+              <div className="pointer-events-none absolute left-1/2 top-4 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border border-copper-400/50 bg-ink-900/90 px-4 py-2 text-xs font-bold text-paper-50 shadow-2xl backdrop-blur">
+                <Sparkles className="h-3.5 w-3.5 text-copper-400" />
+                <span>{sceneBadge}</span>
+              </div>
+            )}
+
+            {/* Alignment Direction Hint */}
+            {!sceneBadge && !hudHidden && !sensorLocked && Math.abs(headingDelta) > 14 && (
+              <div className="pointer-events-none absolute left-1/2 top-3 z-20 -translate-x-1/2 rounded-full bg-black/70 px-3.5 py-1.5 text-xs font-medium text-amber-200 backdrop-blur">
+                Girando {headingDelta > 0 ? 'a la derecha →' : '← a la izquierda'} (
+                {Math.abs(Math.round(headingDelta))}°)
+              </div>
+            )}
+
+            {/* iOS Sensor Permission Prompt */}
+            {needsIOSPermission && !hudHidden && (
+              <button
+                type="button"
+                onClick={requestIOSCompass}
+                className="absolute left-1/2 top-14 z-20 -translate-x-1/2 rounded-full bg-copper-500 px-4 py-2 text-xs font-semibold text-paper-50 shadow-lg hover:bg-copper-600"
+              >
+                Activar brújula y giroscopio (iOS)
+              </button>
+            )}
+
+            {/* Toast feedback */}
+            {toast && (
+              <div className="absolute bottom-5 left-1/2 z-30 max-w-[90vw] -translate-x-1/2 rounded-full bg-pine-700 px-4 py-2 text-center text-xs font-semibold text-paper-50 shadow-xl">
+                {toast}
               </div>
             )}
           </div>
-        )}
 
-        {/* Action Toolbar */}
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setShowSilhouette((v) => !v)}
-              className={`flex items-center gap-1 rounded-xl px-2.5 py-2 text-xs font-medium ${
-                showSilhouette ? 'bg-white/20 text-copper-400' : 'bg-white/10 text-paper-200'
-              }`}
-            >
-              <Eye className="h-4 w-4" />
-              <span className="hidden sm:inline">Silueta</span>
-            </button>
+          {/* Bottom Controls Dock (compact & wide-friendly on tablets) */}
+          {!hudHidden && (
+            <div className="safe-bottom relative z-20 border-t border-white/10 bg-ink-900/92 px-3 pt-2.5 backdrop-blur md:px-5">
+              <div className="mx-auto max-w-4xl space-y-2.5">
+                {/* Era timeline selector */}
+                {photos.length > 1 && (
+                  <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
+                    {photos.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => selectEraPhoto(p, true)}
+                        className={`shrink-0 rounded-full px-3 py-1 text-xs font-semibold transition ${
+                          p.id === activePhoto.id
+                            ? 'bg-copper-500 text-paper-50'
+                            : 'bg-white/10 text-paper-200 hover:bg-white/20'
+                        }`}
+                      >
+                        {p.eraLabel}
+                      </button>
+                    ))}
+                  </div>
+                )}
 
-            <button
-              type="button"
-              onClick={() => setSensorLocked((v) => !v)}
-              className={`flex items-center gap-1 rounded-xl px-2.5 py-2 text-xs font-medium ${
-                sensorLocked ? 'bg-pine-600 text-paper-50' : 'bg-white/10 text-paper-200'
-              }`}
-              title="Fijar encuadre para pausar el movimiento de la brújula"
-            >
-              {sensorLocked ? <Lock className="h-4 w-4" /> : <Unlock className="h-4 w-4" />}
-              <span className="hidden sm:inline">{sensorLocked ? 'Fijado' : 'Seguir'}</span>
-            </button>
+                {/* Blend Mode Toggle + Primary Slider + Time Travel */}
+                <div className="flex flex-wrap items-center gap-2.5">
+                  {renderBlendModeToggle(false)}
 
-            <button
-              type="button"
-              onClick={() => setShowTuning((v) => !v)}
-              className={`flex items-center gap-1 rounded-xl px-2.5 py-2 text-xs font-medium ${
-                showTuning ? 'bg-copper-500 text-paper-50' : 'bg-white/10 text-paper-200'
-              }`}
-            >
-              <Sliders className="h-4 w-4" />
-              <span>Perspectiva</span>
-            </button>
+                  <div className="flex min-w-[140px] flex-1 items-center gap-2.5">
+                    {compareMode === 'curtain' ? (
+                      <input
+                        type="range"
+                        min={5}
+                        max={95}
+                        step={1}
+                        value={curtainPos}
+                        onChange={(e) => setCurtainPos(Number(e.target.value))}
+                        className="editorial-range flex-1"
+                        aria-label="Posición de cortina antes y después"
+                      />
+                    ) : (
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.02}
+                        value={opacity}
+                        onChange={(e) => {
+                          setTimeTravelPlaying(false);
+                          setOpacity(Number(e.target.value));
+                        }}
+                        className="editorial-range flex-1"
+                        aria-label="Fusión entre hoy y la foto de época"
+                      />
+                    )}
+                    <span className="w-10 shrink-0 text-right font-mono text-xs text-paper-200">
+                      {compareMode === 'curtain' ? `${curtainPos}%` : `${Math.round(opacity * 100)}%`}
+                    </span>
+                  </div>
 
-            <button
-              type="button"
-              onClick={resetAlignment}
-              className="flex items-center gap-1 rounded-xl bg-white/10 px-2.5 py-2 text-xs text-paper-200 hover:bg-white/20"
-              title="Restablecer ajuste"
-            >
-              <RotateCcw className="h-4 w-4" />
-            </button>
-          </div>
+                  {compareMode !== 'curtain' && (
+                    <button
+                      type="button"
+                      onClick={() => setTimeTravelPlaying((v) => !v)}
+                      className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
+                        timeTravelPlaying
+                          ? 'bg-copper-500 text-paper-50 shadow'
+                          : 'border border-white/15 bg-white/10 text-paper-50 hover:bg-white/20'
+                      }`}
+                      title="Animar transición suave Hoy ↔ Época"
+                    >
+                      {timeTravelPlaying ? (
+                        <Pause className="h-3.5 w-3.5" />
+                      ) : (
+                        <Play className="h-3.5 w-3.5" />
+                      )}
+                      <span>{timeTravelPlaying ? 'Pausar' : 'Viaje'}</span>
+                    </button>
+                  )}
+                </div>
 
-          <button
-            type="button"
-            onClick={captureSouvenirPhoto}
-            className="flex items-center gap-1.5 rounded-xl bg-paper-50 px-3.5 py-2 text-xs font-bold text-ink-900 shadow hover:bg-paper-200"
-          >
-            <Camera className="h-4 w-4 text-copper-600" />
-            <Download className="h-3.5 w-3.5" />
-            Foto recuerdo
-          </button>
-        </div>
-      </div>
+                {/* Softness slider in Portal mode */}
+                {compareMode === 'portal' && !kioskMode && (
+                  <label className="flex items-center gap-3 text-[11px] text-paper-200">
+                    <span className="shrink-0">Fundido de bordes</span>
+                    <input
+                      type="range"
+                      min={0.08}
+                      max={0.48}
+                      step={0.02}
+                      value={portalFeather}
+                      onChange={(e) => setPortalFeather(Number(e.target.value))}
+                      className="editorial-range flex-1"
+                    />
+                    <span className="w-9 text-right font-mono">
+                      {Math.round(portalFeather * 100)}%
+                    </span>
+                  </label>
+                )}
+
+                {/* Fine-Tuning & Perspective Controls Drawer */}
+                {showTuning && (
+                  <div className="space-y-2 rounded-2xl border border-white/10 bg-black/45 p-3 text-xs">
+                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                      <label className="space-y-1">
+                        <div className="flex justify-between text-paper-200">
+                          <span>Zoom / Escala</span>
+                          <span className="font-mono">{scale.toFixed(2)}x</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0.4}
+                          max={2.4}
+                          step={0.02}
+                          value={scale}
+                          onChange={(e) => setScale(Number(e.target.value))}
+                          className="editorial-range w-full"
+                        />
+                      </label>
+
+                      <label className="space-y-1">
+                        <div className="flex justify-between text-paper-200">
+                          <span>Rotación</span>
+                          <span className="font-mono">{rollDeg.toFixed(1)}°</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={-25}
+                          max={25}
+                          step={0.5}
+                          value={rollDeg}
+                          onChange={(e) => setRollDeg(Number(e.target.value))}
+                          className="editorial-range w-full"
+                        />
+                      </label>
+
+                      <label className="space-y-1">
+                        <div className="flex justify-between text-paper-200">
+                          <span>Persp. Horiz.</span>
+                          <span className="font-mono">{skewX.toFixed(1)}°</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={-30}
+                          max={30}
+                          step={0.5}
+                          value={skewX}
+                          onChange={(e) => setSkewX(Number(e.target.value))}
+                          className="editorial-range w-full"
+                        />
+                      </label>
+
+                      <label className="space-y-1">
+                        <div className="flex justify-between text-paper-200">
+                          <span>Persp. Vert.</span>
+                          <span className="font-mono">{skewY.toFixed(1)}°</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={-30}
+                          max={30}
+                          step={0.5}
+                          value={skewY}
+                          onChange={(e) => setSkewY(Number(e.target.value))}
+                          className="editorial-range w-full"
+                        />
+                      </label>
+                    </div>
+
+                    {!sensorActive && (
+                      <label className="block space-y-1 border-t border-white/10 pt-2">
+                        <div className="flex justify-between text-paper-200">
+                          <span>Simular giro de brújula (escritorio)</span>
+                          <span className="font-mono">{Math.round(liveHeading)}°</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={359}
+                          step={1}
+                          value={Math.round(liveHeading)}
+                          onChange={(e) => setLiveHeading(Number(e.target.value))}
+                          className="editorial-range w-full"
+                        />
+                      </label>
+                    )}
+
+                    {calibratorMode && (
+                      <div className="flex flex-wrap items-center gap-2 border-t border-white/10 pt-2">
+                        <button
+                          type="button"
+                          onClick={captureCurrentSensorsForCalibration}
+                          className="flex items-center gap-1.5 rounded-lg bg-white/10 px-3 py-1.5 font-semibold text-paper-50 hover:bg-white/20"
+                        >
+                          <Compass className="h-3.5 w-3.5 text-copper-400" />
+                          Capturar GPS y rumbo actuales
+                        </button>
+                        <button
+                          type="button"
+                          disabled={savingCalibration}
+                          onClick={saveFieldCalibration}
+                          className="ml-auto flex items-center gap-1.5 rounded-lg bg-copper-500 px-3.5 py-1.5 font-semibold text-paper-50 hover:bg-copper-600 disabled:opacity-50"
+                        >
+                          {savingCalibration ? (
+                            <Check className="h-3.5 w-3.5 animate-pulse" />
+                          ) : (
+                            <Save className="h-3.5 w-3.5" />
+                          )}
+                          {savingCalibration ? 'Guardando...' : 'Guardar calibración'}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Action Toolbar */}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {webxrSupported && !calibratorMode && (
+                      <button
+                        type="button"
+                        disabled={webxrStarting}
+                        onClick={() => void startWebXR()}
+                        className="flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-paper-50 shadow hover:bg-emerald-500 disabled:opacity-60"
+                        title="Anclar la foto histórica en el espacio 3D real con ARCore"
+                      >
+                        <Anchor className="h-3.5 w-3.5" />
+                        <span>{webxrStarting ? 'Anclando...' : 'Anclar 3D'}</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => setShowSilhouette((v) => !v)}
+                      className={`flex items-center gap-1 rounded-xl px-2.5 py-2 text-xs font-medium ${
+                        showSilhouette ? 'bg-white/20 text-copper-400' : 'bg-white/10 text-paper-200'
+                      }`}
+                    >
+                      <Eye className="h-4 w-4" />
+                      <span className="hidden sm:inline">Silueta</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setSensorLocked((v) => !v)}
+                      className={`flex items-center gap-1 rounded-xl px-2.5 py-2 text-xs font-medium ${
+                        sensorLocked ? 'bg-pine-600 text-paper-50' : 'bg-white/10 text-paper-200'
+                      }`}
+                      title="Fijar encuadre para pausar el movimiento de la brújula"
+                    >
+                      {sensorLocked ? <Lock className="h-4 w-4" /> : <Unlock className="h-4 w-4" />}
+                      <span className="hidden sm:inline">{sensorLocked ? 'Fijado' : 'Seguir'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setShowTuning((v) => !v)}
+                      className={`flex items-center gap-1 rounded-xl px-2.5 py-2 text-xs font-medium ${
+                        showTuning ? 'bg-copper-500 text-paper-50' : 'bg-white/10 text-paper-200'
+                      }`}
+                    >
+                      <Sliders className="h-4 w-4" />
+                      <span>Perspectiva</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={resetAlignment}
+                      className="flex items-center gap-1 rounded-xl bg-white/10 px-2.5 py-2 text-xs text-paper-200 hover:bg-white/20"
+                      title="Restablecer ajuste"
+                    >
+                      <RotateCcw className="h-4 w-4" />
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={captureSouvenirPhoto}
+                    className="flex items-center gap-1.5 rounded-xl bg-paper-50 px-3.5 py-2 text-xs font-bold text-ink-900 shadow hover:bg-paper-200"
+                  >
+                    <Camera className="h-4 w-4 text-copper-600" />
+                    <Download className="h-3.5 w-3.5" />
+                    Foto recuerdo
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </>
       )}
     </div>

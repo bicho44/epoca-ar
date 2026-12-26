@@ -18,6 +18,7 @@ import {
   Settings,
   ShieldCheck,
   Sparkles,
+  Tablet,
   User as UserIcon,
   WifiOff,
   X,
@@ -79,17 +80,20 @@ export default function App() {
     photo: HistoricalPhoto;
     calibratorMode: boolean;
     initialMode?: 'facade' | 'selfie';
+    initialCompareMode?: 'portal' | 'fade' | 'curtain';
   } | null>(null);
 
   // Tourist GPS & Bariloche simulator
   const [userLocation, setUserLocation] = useState<LatLng | null>(null);
   const [simulatingBariloche, setSimulatingBariloche] = useState(false);
 
-  // Live Tour joining (Tourist side)
+  // Live Tour joining & Tablet Kiosk mode
   const [showJoinModal, setShowJoinModal] = useState(false);
   const [joinCodeInput, setJoinCodeInput] = useState('');
+  const [joinAsKiosk, setJoinAsKiosk] = useState(false);
   const [joinError, setJoinError] = useState<string | null>(null);
   const [joinedSessionCode, setJoinedSessionCode] = useState<string | null>(null);
+  const [kioskMode, setKioskMode] = useState(false);
   const [liveSession, setLiveSession] = useState<LiveSession | null>(null);
 
   // Offline status & tour offline cache state
@@ -119,10 +123,14 @@ export default function App() {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const liveParam = params.get('live');
+    const kioskParam = params.get('kiosk');
     if (liveParam) {
       const clean = liveParam.trim().toUpperCase();
       if (/^[A-Z0-9]{6,10}$/.test(clean)) {
         setJoinedSessionCode(clean);
+        if (kioskParam === '1' || kioskParam === 'true') {
+          setKioskMode(true);
+        }
       }
     }
   }, []);
@@ -140,6 +148,8 @@ export default function App() {
         if (!snap.exists()) {
           setLiveSession(null);
           setJoinedSessionCode(null);
+          setKioskMode(false);
+          setArContext(null);
           setBannerToast('No se encontró un recorrido en vivo activo con ese código.');
           return;
         }
@@ -147,6 +157,8 @@ export default function App() {
         if (data.status === 'ended') {
           setLiveSession(null);
           setJoinedSessionCode(null);
+          setKioskMode(false);
+          setArContext(null);
           setBannerToast(`El guía finalizó el recorrido "${data.tourName}".`);
           return;
         }
@@ -159,6 +171,8 @@ export default function App() {
         if (code === 'permission-denied') {
           setLiveSession(null);
           setJoinedSessionCode(null);
+          setKioskMode(false);
+          setArContext(null);
           setBannerToast('El recorrido en vivo finalizó o ya no está activo.');
           return;
         }
@@ -172,6 +186,45 @@ export default function App() {
 
     return () => unsub();
   }, [joinedSessionCode]);
+
+  // Keep Tablet Kiosk Mode synced remotely to guide's active stop & historical photo
+  useEffect(() => {
+    if (!kioskMode || !liveSession || liveSession.status !== 'active') return;
+    if (buildings.length === 0 || photos.length === 0) return;
+
+    const targetBuilding =
+      buildings.find((b) => b.id === liveSession.activeStopId) ||
+      buildings.find((b) => b.cityId === liveSession.cityId) ||
+      null;
+    if (!targetBuilding) return;
+
+    const targetPhoto =
+      photos.find((p) => p.id === liveSession.activePhotoId) ||
+      photos.find((p) => p.buildingId === targetBuilding.id) ||
+      null;
+    if (!targetPhoto) return;
+
+    setSelectedBuildingId(targetBuilding.id);
+    setSelectedPhotoId(targetPhoto.id);
+    setArContext((prev) => {
+      if (
+        prev &&
+        prev.building.id === targetBuilding.id &&
+        prev.photo.id === targetPhoto.id &&
+        prev.initialCompareMode === 'portal' &&
+        !prev.calibratorMode
+      ) {
+        return prev;
+      }
+      return {
+        building: targetBuilding,
+        photo: targetPhoto,
+        calibratorMode: false,
+        initialMode: 'facade',
+        initialCompareMode: 'portal',
+      };
+    });
+  }, [kioskMode, liveSession, buildings, photos]);
 
   const activeCity = useMemo(
     () => cities.find((c) => c.id === selectedCityId) || cities[0] || null,
@@ -363,11 +416,19 @@ export default function App() {
         return;
       }
       setJoinedSessionCode(code);
+      if (joinAsKiosk) {
+        setKioskMode(true);
+      }
       setShowJoinModal(false);
       setJoinCodeInput('');
+      setJoinAsKiosk(false);
       setView('explore');
       setMobileTab('map');
-      notify(`Conectado al tour en vivo de ${data.guideName}`);
+      notify(
+        joinAsKiosk
+          ? `Tablet vinculada al tour guiado de ${data.guideName}`
+          : `Conectado al tour en vivo de ${data.guideName}`
+      );
     } catch (err) {
       const errCode = (err as { code?: string })?.code || '';
       if (errCode === 'permission-denied') {
@@ -380,7 +441,7 @@ export default function App() {
     }
   };
 
-  const openGuideActiveSceneInAR = () => {
+  const openGuideActiveSceneInAR = (enterKiosk = false) => {
     if (!liveSession) return;
     const b = buildings.find((item) => item.id === liveSession.activeStopId);
     if (!b) return;
@@ -390,7 +451,16 @@ export default function App() {
     if (!p) return;
     setSelectedBuildingId(b.id);
     setSelectedPhotoId(p.id);
-    setArContext({ building: b, photo: p, calibratorMode: false });
+    if (enterKiosk) {
+      setKioskMode(true);
+    }
+    setArContext({
+      building: b,
+      photo: p,
+      calibratorMode: false,
+      initialMode: 'facade',
+      initialCompareMode: enterKiosk || window.innerWidth >= 768 ? 'portal' : 'fade',
+    });
   };
 
   const visitedIds = progress?.visitedBuildingIds || [];
@@ -819,12 +889,18 @@ export default function App() {
                     isVisited={visitedIds.includes(selectedBuilding.id)}
                     isAdmin={isAdmin}
                     onSelectPhoto={(p) => setSelectedPhotoId(p.id)}
-                    onOpenAR={(photo, calibratorMode = false, initialMode = 'facade') =>
+                    onOpenAR={(
+                      photo,
+                      calibratorMode = false,
+                      initialMode = 'facade',
+                      initialCompareMode
+                    ) =>
                       setArContext({
                         building: selectedBuilding,
                         photo,
                         calibratorMode,
                         initialMode,
+                        initialCompareMode,
                       })
                     }
                     onToggleFavorite={() => toggleFavoriteBuilding(selectedBuilding.id)}
@@ -907,6 +983,7 @@ export default function App() {
                         onClick={() => {
                           setJoinedSessionCode(null);
                           setLiveSession(null);
+                          setKioskMode(false);
                         }}
                         className="rounded-full p-1 hover:bg-white/10"
                         title="Salir del tour en vivo"
@@ -920,7 +997,7 @@ export default function App() {
                       </p>
                     )}
                     {liveSession.activeStopId && (
-                      <div className="mt-2 flex items-center justify-between gap-2 rounded-xl bg-black/25 px-2.5 py-2">
+                      <div className="mt-2 space-y-2 rounded-xl bg-black/25 px-2.5 py-2">
                         <div className="min-w-0">
                           <span className="block text-[10px] uppercase text-emerald-200">
                             Parada actual del guía
@@ -930,14 +1007,25 @@ export default function App() {
                               'Cargando...'}
                           </span>
                         </div>
-                        <button
-                          type="button"
-                          onClick={openGuideActiveSceneInAR}
-                          className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-copper-500 px-2.5 py-1.5 text-xs font-bold text-paper-50 hover:bg-copper-600"
-                        >
-                          <Camera className="h-3.5 w-3.5" />
-                          Ver en AR
-                        </button>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openGuideActiveSceneInAR(false)}
+                            className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-copper-500 px-2.5 py-1.5 text-xs font-bold text-paper-50 hover:bg-copper-600"
+                          >
+                            <Camera className="h-3.5 w-3.5" />
+                            Ver en AR
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openGuideActiveSceneInAR(true)}
+                            className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg border border-emerald-300/40 bg-emerald-600/35 px-2.5 py-1.5 text-xs font-bold text-emerald-100 hover:bg-emerald-600/55"
+                            title="Abrir en pantalla completa sincronizada para tablet"
+                          >
+                            <Tablet className="h-3.5 w-3.5" />
+                            Ventana Tablet
+                          </button>
+                        </div>
                       </div>
                     )}
                   </div>
@@ -1066,12 +1154,18 @@ export default function App() {
                   isVisited={visitedIds.includes(selectedBuilding.id)}
                   isAdmin={isAdmin}
                   onSelectPhoto={(p) => setSelectedPhotoId(p.id)}
-                  onOpenAR={(photo, calibratorMode = false, initialMode = 'facade') =>
+                  onOpenAR={(
+                    photo,
+                    calibratorMode = false,
+                    initialMode = 'facade',
+                    initialCompareMode
+                  ) =>
                     setArContext({
                       building: selectedBuilding,
                       photo,
                       calibratorMode,
                       initialMode,
+                      initialCompareMode,
                     })
                   }
                   onToggleFavorite={() => toggleFavoriteBuilding(selectedBuilding.id)}
@@ -1193,13 +1287,25 @@ export default function App() {
               className="w-full rounded-2xl border border-paper-300 bg-paper-100 px-4 py-3 text-center font-mono text-xl font-bold uppercase tracking-[0.2em] text-ink-900 focus:border-pine-700 focus:outline-none"
               autoFocus
             />
+            <label className="flex cursor-pointer items-start gap-2.5 rounded-2xl border border-paper-300 bg-paper-100/75 px-3 py-2.5 text-xs text-ink-700">
+              <input
+                type="checkbox"
+                checked={joinAsKiosk}
+                onChange={(e) => setJoinAsKiosk(e.target.checked)}
+                className="mt-0.5 h-4 w-4 shrink-0 accent-copper-600"
+              />
+              <span>
+                Abrir directo en <strong>Modo Tablet / Ventana al Pasado</strong> (pantalla
+                completa sincronizada con el guía).
+              </span>
+            </label>
             {joinError && <p className="text-xs font-medium text-red-600">{joinError}</p>}
             <button
               type="submit"
               className="flex w-full items-center justify-center gap-2 rounded-2xl bg-pine-700 px-4 py-3 text-sm font-bold text-paper-50 shadow hover:bg-pine-600"
             >
-              <Radio className="h-4 w-4" />
-              Conectar al recorrido
+              {joinAsKiosk ? <Tablet className="h-4 w-4" /> : <Radio className="h-4 w-4" />}
+              {joinAsKiosk ? 'Vincular como Ventana Tablet' : 'Conectar al recorrido'}
             </button>
           </form>
         </div>
@@ -1208,7 +1314,7 @@ export default function App() {
       {/* User Profile Sheet (Identity + Passport + Variable Typography Controls) */}
       {showProfileSheet && <UserProfileSheet onClose={() => setShowProfileSheet(false)} />}
 
-      {/* Full-Screen AR Camera / On-Site Calibrator Overlay */}
+      {/* Full-Screen AR Camera / Tablet Window / On-Site Calibrator Overlay */}
       {arContext && (
         <ARViewer
           building={arContext.building}
@@ -1218,6 +1324,14 @@ export default function App() {
           calibratorMode={arContext.calibratorMode}
           calibratorUid={user?.uid}
           initialMode={arContext.initialMode}
+          initialCompareMode={arContext.initialCompareMode}
+          kioskMode={kioskMode && !arContext.calibratorMode && Boolean(liveSession)}
+          liveGuideName={liveSession?.guideName}
+          liveAnnouncement={liveSession?.announcement}
+          onExitKiosk={() => {
+            setKioskMode(false);
+            setArContext(null);
+          }}
           onClose={() => setArContext(null)}
           onCalibrated={() => notify('Calibración AR actualizada')}
         />

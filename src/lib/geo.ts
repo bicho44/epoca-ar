@@ -72,3 +72,37 @@ export function generateSessionCode(): string {
   }
   return code;
 }
+
+/**
+ * Computes rear-camera heading (0..360 deg from North clockwise) and pitch (-45..45 deg)
+ * independently of portrait vs. landscape orientation using W3C Z-X'-Y'' Euler angles.
+ */
+export function computeCameraOrientationFromEuler(
+  alphaDeg: number,
+  betaDeg: number,
+  gammaDeg: number
+): { headingDeg: number; pitchDeg: number } {
+  const deg2rad = Math.PI / 180;
+  const a = alphaDeg * deg2rad;
+  const b = betaDeg * deg2rad;
+  const g = gammaDeg * deg2rad;
+
+  const sA = Math.sin(a);
+  const cA = Math.cos(a);
+  const sB = Math.sin(b);
+  const cB = Math.cos(b);
+  const sG = Math.sin(g);
+  const cG = Math.cos(g);
+
+  // Rear camera look vector (0, 0, -1) rotated by Rz(alpha) * Rx(beta) * Ry(gamma) in ENU frame
+  const fx = -(cA * sG + sA * sB * cG);
+  const fy = -(sA * sG - cA * sB * cG);
+  const fz = -(cB * cG);
+
+  const headingDeg = ((Math.atan2(fx, fy) * 180) / Math.PI + 360) % 360;
+  const clampedZ = Math.max(-1, Math.min(1, fz));
+  const pitchDeg = Math.max(-45, Math.min(45, (Math.asin(clampedZ) * 180) / Math.PI));
+
+  return { headingDeg, pitchDeg };
+}
+

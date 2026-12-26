@@ -8,6 +8,7 @@ import {
   Radio,
   Send,
   StopCircle,
+  Tablet,
   Users,
 } from 'lucide-react';
 import {
@@ -42,6 +43,7 @@ export const GuideConsole: React.FC<GuideConsoleProps> = ({
 }) => {
   const [selectedTourId, setSelectedTourId] = useState<string>(tours[0]?.id || '');
   const [activeSession, setActiveSession] = useState<LiveSession | null>(null);
+  const [qrMode, setQrMode] = useState<'tourist' | 'kiosk'>('tourist');
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [announcementText, setAnnouncementText] = useState('');
   const [copied, setCopied] = useState(false);
@@ -83,13 +85,16 @@ export const GuideConsole: React.FC<GuideConsoleProps> = ({
     return () => unsub();
   }, [guideUid]);
 
-  // Generate QR code whenever session changes
+  // Generate QR code whenever session or QR mode (tourist vs tablet kiosk) changes
   useEffect(() => {
     if (!activeSession) {
       setQrDataUrl('');
       return;
     }
-    const shareUrl = `${window.location.origin}/?live=${activeSession.sessionCode}`;
+    const shareUrl =
+      qrMode === 'kiosk'
+        ? `${window.location.origin}/?live=${activeSession.sessionCode}&kiosk=1`
+        : `${window.location.origin}/?live=${activeSession.sessionCode}`;
     QRCode.toDataURL(shareUrl, {
       width: 240,
       margin: 2,
@@ -97,7 +102,7 @@ export const GuideConsole: React.FC<GuideConsoleProps> = ({
     })
       .then(setQrDataUrl)
       .catch(() => {});
-  }, [activeSession?.sessionCode]);
+  }, [activeSession?.sessionCode, qrMode]);
 
   // Watch GPS when shareGuideLocation is active
   useEffect(() => {
@@ -239,7 +244,10 @@ export const GuideConsole: React.FC<GuideConsoleProps> = ({
 
   const copyLink = () => {
     if (!activeSession) return;
-    const shareUrl = `${window.location.origin}/?live=${activeSession.sessionCode}`;
+    const shareUrl =
+      qrMode === 'kiosk'
+        ? `${window.location.origin}/?live=${activeSession.sessionCode}&kiosk=1`
+        : `${window.location.origin}/?live=${activeSession.sessionCode}`;
     navigator.clipboard?.writeText(shareUrl).catch(() => {});
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
@@ -260,7 +268,7 @@ export const GuideConsole: React.FC<GuideConsoleProps> = ({
             Tours en Vivo con Grupo
           </h1>
           <p className="text-sm text-ink-500">
-            Sincronizá la parada y la escena AR de todos los turistas mediante un código o QR.
+            Sincronizá la parada y la escena AR de celulares y tablets mediante código o QR.
           </p>
         </div>
         {activeSession && (
@@ -278,7 +286,7 @@ export const GuideConsole: React.FC<GuideConsoleProps> = ({
           </h2>
           <p className="mt-1 text-sm text-ink-500">
             Elegí el recorrido que vas a conducir hoy. Se generará un código corto y un QR para que
-            el grupo se sume sin necesidad de registrarse.
+            el grupo o una tablet en Modo Ventana se sumen sin necesidad de registrarse.
           </p>
 
           <div className="mt-4 space-y-3">
@@ -313,8 +321,34 @@ export const GuideConsole: React.FC<GuideConsoleProps> = ({
           {/* Left column: QR, Code & Guide GPS */}
           <div className="space-y-4">
             <div className="rounded-2xl border border-paper-300 bg-paper-50 p-4 text-center shadow-card">
+              <div className="mb-3 flex rounded-xl border border-paper-300 bg-paper-100 p-1 text-xs font-semibold">
+                <button
+                  type="button"
+                  onClick={() => setQrMode('tourist')}
+                  className={`flex-1 rounded-lg px-2 py-1.5 transition ${
+                    qrMode === 'tourist'
+                      ? 'bg-ink-900 text-paper-50 shadow-sm'
+                      : 'text-ink-600 hover:text-ink-900'
+                  }`}
+                >
+                  QR Turistas
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setQrMode('kiosk')}
+                  className={`flex flex-1 items-center justify-center gap-1 rounded-lg px-2 py-1.5 transition ${
+                    qrMode === 'kiosk'
+                      ? 'bg-copper-500 text-paper-50 shadow-sm'
+                      : 'text-ink-600 hover:text-ink-900'
+                  }`}
+                >
+                  <Tablet className="h-3.5 w-3.5" />
+                  QR Tablet
+                </button>
+              </div>
+
               <p className="text-xs font-semibold uppercase tracking-wider text-ink-500">
-                Código para turistas
+                {qrMode === 'kiosk' ? 'Código Ventana Kiosco' : 'Código para turistas'}
               </p>
               <p className="mt-1 font-mono text-3xl font-bold tracking-[0.22em] text-copper-600">
                 {activeSession.sessionCode}
@@ -322,17 +356,30 @@ export const GuideConsole: React.FC<GuideConsoleProps> = ({
               {qrDataUrl && (
                 <img
                   src={qrDataUrl}
-                  alt="Código QR para unirse al tour en vivo"
+                  alt={
+                    qrMode === 'kiosk'
+                      ? 'Código QR para vincular tablet en Modo Kiosco'
+                      : 'Código QR para unirse al tour en vivo'
+                  }
                   className="mx-auto my-3 h-48 w-48 rounded-xl border border-paper-300 bg-paper-50 p-1.5"
                 />
               )}
+              <p className="mb-2.5 text-[11px] leading-snug text-ink-500">
+                {qrMode === 'kiosk'
+                  ? 'Abrí este QR en la tablet (Chrome): queda en pantalla completa y cambia sola cuando avanzás de parada o época.'
+                  : 'Los turistas escanean este QR para seguir el mapa, tus avisos y la parada activa desde su celular.'}
+              </p>
               <button
                 type="button"
                 onClick={copyLink}
                 className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-paper-300 bg-paper-100 px-3 py-2 text-xs font-semibold text-ink-900 hover:bg-paper-200"
               >
                 {copied ? <Check className="h-4 w-4 text-pine-700" /> : <Copy className="h-4 w-4" />}
-                {copied ? 'Enlace copiado' : 'Copiar enlace directo'}
+                {copied
+                  ? 'Enlace copiado'
+                  : qrMode === 'kiosk'
+                    ? 'Copiar enlace Tablet Kiosco'
+                    : 'Copiar enlace directo'}
               </button>
             </div>
 

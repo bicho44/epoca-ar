@@ -29,7 +29,8 @@ interface BuildingDrawerProps {
   onOpenAR: (
     photo: HistoricalPhoto,
     calibratorMode?: boolean,
-    initialMode?: 'facade' | 'selfie'
+    initialMode?: 'facade' | 'selfie',
+    initialCompareMode?: 'portal' | 'fade' | 'curtain'
   ) => void;
   onToggleFavorite: () => void;
   onMarkVisited: () => void;
@@ -402,7 +403,14 @@ export const BuildingDrawer: React.FC<BuildingDrawerProps> = ({
             <>
               <button
                 type="button"
-                onClick={() => onOpenAR(activePhoto, false, 'facade')}
+                onClick={() =>
+                  onOpenAR(
+                    activePhoto,
+                    false,
+                    'facade',
+                    window.innerWidth >= 768 ? 'portal' : 'fade'
+                  )
+                }
                 className="flex min-w-[130px] flex-1 items-center justify-center gap-1.5 rounded-2xl bg-ink-900 px-3.5 py-2.5 text-xs font-bold text-paper-50 shadow hover:bg-ink-700 active:scale-[0.99] sm:text-sm"
               >
                 <Camera className="h-4 w-4 shrink-0 text-copper-400" />
