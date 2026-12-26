@@ -4,6 +4,7 @@ import {
   Camera,
   Check,
   Compass,
+  Crosshair,
   Download,
   Eye,
   Layers,
@@ -136,9 +137,17 @@ export const ARViewer: React.FC<ARViewerProps> = ({
 
   // Sensors state (heading 0-360, pitch -45..45)
   const [sensorActive, setSensorActive] = useState(false);
+  const [orientationMode, setOrientationMode] = useState<'none' | 'relative' | 'absolute'>('none');
   const [needsIOSPermission, setNeedsIOSPermission] = useState(false);
   const [liveHeading, setLiveHeading] = useState<number>(initialPhoto.azimuthDeg);
   const [livePitch, setLivePitch] = useState<number>(initialPhoto.pitchDeg);
+  const [gyroAnchor, setGyroAnchor] = useState<{ heading: number; pitch: number } | null>(null);
+  const hasAbsoluteCompassRef = useRef(false);
+  const hasSensorSampleRef = useRef(false);
+  const hasAutoCenteredRelativeRef = useRef(false);
+  const gyroAnchorSourceRef = useRef<'none' | 'auto' | 'manual'>('none');
+  const smoothedHeadingRef = useRef<number>(initialPhoto.azimuthDeg);
+  const smoothedPitchRef = useRef<number>(initialPhoto.pitchDeg);
 
   // Perspective & alignment adjustment (starts from calibrated DB parameters)
   const [scale, setScale] = useState(initialPhoto.scale || 1);
@@ -232,9 +241,21 @@ export const ARViewer: React.FC<ARViewerProps> = ({
     if (buildingChanged || photoChanged) {
       prevBuildingIdRef.current = building.id;
       prevInitialPhotoIdRef.current = initialPhoto.id;
+      if (buildingChanged) {
+        if (hasSensorSampleRef.current && !hasAbsoluteCompassRef.current && !calibratorMode) {
+          gyroAnchorSourceRef.current = 'auto';
+          setGyroAnchor({
+            heading: smoothedHeadingRef.current,
+            pitch: smoothedPitchRef.current,
+          });
+        } else if (hasAbsoluteCompassRef.current && gyroAnchorSourceRef.current === 'manual') {
+          gyroAnchorSourceRef.current = 'none';
+          setGyroAnchor(null);
+        }
+      }
       selectEraPhoto(initialPhoto, true);
     }
-  }, [building.id, initialPhoto, selectEraPhoto]);
+  }, [building.id, initialPhoto, selectEraPhoto, calibratorMode]);
 
   // Keep kiosk mode locked to facade camera
   useEffect(() => {
@@ -645,10 +666,12 @@ export const ARViewer: React.FC<ARViewerProps> = ({
     };
   }, [cameraMode, switchingCamera, webxrActive, webxrStarting, cameraRestartNonce, stopRearCamera]);
 
-  // Landscape- and portrait-safe DeviceOrientation tracking
+  // Landscape- and portrait-safe DeviceOrientation tracking (supports both compass & gyro-only tablets)
   const attachOrientationListener = useCallback(() => {
-    const handler = (ev: DeviceOrientationEvent) => {
+    const processOrientation = (ev: DeviceOrientationEvent, isAbsoluteEvent: boolean) => {
       const ext = ev as OrientationPermissionEvent;
+      const hasWebkitCompass =
+        typeof ext.webkitCompassHeading === 'number' && !Number.isNaN(ext.webkitCompassHeading);
       const hasEuler =
         typeof ev.alpha === 'number' &&
         !Number.isNaN(ev.alpha) &&
@@ -656,6 +679,17 @@ export const ARViewer: React.FC<ARViewerProps> = ({
         !Number.isNaN(ev.beta) &&
         typeof ev.gamma === 'number' &&
         !Number.isNaN(ev.gamma);
+
+      // Ignore dummy (0, 0, 0) initial events emitted by some Android Chromium builds before sensors wake up
+      if (hasEuler && !hasWebkitCompass && ev.alpha === 0 && ev.beta === 0 && ev.gamma === 0) {
+        return;
+      }
+
+      const effectiveAbsolute = isAbsoluteEvent || Boolean(ev.absolute) || hasWebkitCompass;
+      // Once absolute compass events arrive, ignore relative deviceorientation so they never fight each other
+      if (!effectiveAbsolute && hasAbsoluteCompassRef.current) {
+        return;
+      }
 
       let heading: number | null = null;
       let pitch: number | null = null;
@@ -666,33 +700,72 @@ export const ARViewer: React.FC<ARViewerProps> = ({
         pitch = computed.pitchDeg;
       }
 
-      if (typeof ext.webkitCompassHeading === 'number' && !Number.isNaN(ext.webkitCompassHeading)) {
-        heading = ext.webkitCompassHeading;
+      if (hasWebkitCompass) {
+        heading = ext.webkitCompassHeading!;
       }
 
-      if (heading !== null) {
-        setSensorActive(true);
-        setLiveHeading((prev) => {
-          const delta = shortestAngleDelta(prev, heading!);
-          return (prev + delta * 0.25 + 360) % 360;
+      if (heading === null) return;
+
+      let snapImmediately = !hasSensorSampleRef.current;
+
+      if (effectiveAbsolute) {
+        if (!hasAbsoluteCompassRef.current) {
+          hasAbsoluteCompassRef.current = true;
+          snapImmediately = true;
+          setOrientationMode('absolute');
+          if (gyroAnchorSourceRef.current === 'auto') {
+            gyroAnchorSourceRef.current = 'none';
+            setGyroAnchor(null);
+          }
+        }
+      } else {
+        setOrientationMode((prev) => (prev === 'absolute' ? prev : 'relative'));
+      }
+
+      const resolvedPitch =
+        pitch !== null
+          ? pitch
+          : typeof ev.beta === 'number' && !Number.isNaN(ev.beta)
+            ? Math.max(-45, Math.min(45, ev.beta - 90))
+            : smoothedPitchRef.current;
+
+      if (snapImmediately) {
+        smoothedHeadingRef.current = heading;
+        smoothedPitchRef.current = resolvedPitch;
+      } else {
+        const delta = shortestAngleDelta(smoothedHeadingRef.current, heading);
+        smoothedHeadingRef.current = (smoothedHeadingRef.current + delta * 0.28 + 360) % 360;
+        smoothedPitchRef.current =
+          smoothedPitchRef.current + (resolvedPitch - smoothedPitchRef.current) * 0.28;
+      }
+
+      hasSensorSampleRef.current = true;
+
+      // Gyro-only tablets (no magnetometer, e.g. onn 100110027): auto-center on startup direction
+      if (!effectiveAbsolute && !hasAutoCenteredRelativeRef.current && !calibratorMode) {
+        hasAutoCenteredRelativeRef.current = true;
+        gyroAnchorSourceRef.current = 'auto';
+        setGyroAnchor({
+          heading: smoothedHeadingRef.current,
+          pitch: smoothedPitchRef.current,
         });
       }
 
-      if (pitch !== null) {
-        setLivePitch((prev) => prev + (pitch! - prev) * 0.25);
-      } else if (typeof ev.beta === 'number' && !Number.isNaN(ev.beta)) {
-        const fallbackPitch = Math.max(-45, Math.min(45, ev.beta - 90));
-        setLivePitch((prev) => prev + (fallbackPitch - prev) * 0.25);
-      }
+      setSensorActive(true);
+      setLiveHeading(smoothedHeadingRef.current);
+      setLivePitch(smoothedPitchRef.current);
     };
 
-    window.addEventListener('deviceorientationabsolute', handler as EventListener, true);
-    window.addEventListener('deviceorientation', handler, true);
+    const onAbsolute = (ev: Event) => processOrientation(ev as DeviceOrientationEvent, true);
+    const onRelative = (ev: Event) => processOrientation(ev as DeviceOrientationEvent, false);
+
+    window.addEventListener('deviceorientationabsolute', onAbsolute, true);
+    window.addEventListener('deviceorientation', onRelative, true);
     return () => {
-      window.removeEventListener('deviceorientationabsolute', handler as EventListener, true);
-      window.removeEventListener('deviceorientation', handler, true);
+      window.removeEventListener('deviceorientationabsolute', onAbsolute, true);
+      window.removeEventListener('deviceorientation', onRelative, true);
     };
-  }, []);
+  }, [calibratorMode]);
 
   useEffect(() => {
     const DOE = window.DeviceOrientationEvent as unknown as {
@@ -725,9 +798,11 @@ export const ARViewer: React.FC<ARViewerProps> = ({
     }
   };
 
-  // Compute 3D perspective projection deltas from live compass/gyro vs calibrated target
-  const headingDelta = sensorLocked ? 0 : shortestAngleDelta(liveHeading, azimuthDeg);
-  const pitchDelta = sensorLocked ? 0 : pitchDeg - livePitch;
+  // Compute 3D perspective projection deltas from live compass/gyro vs target (or anchored gyro view)
+  const targetHeading = gyroAnchor ? gyroAnchor.heading : azimuthDeg;
+  const targetPitch = gyroAnchor ? gyroAnchor.pitch : pitchDeg;
+  const headingDelta = sensorLocked ? 0 : shortestAngleDelta(liveHeading, targetHeading);
+  const pitchDelta = sensorLocked ? 0 : targetPitch - livePitch;
   const isAligned = Math.abs(headingDelta) <= 12 && Math.abs(pitchDelta) <= 10;
 
   // Map angular difference to viewport translation & 3D perspective rotation
@@ -818,6 +893,25 @@ export const ARViewer: React.FC<ARViewerProps> = ({
     }
   };
 
+  const recenterOnCurrentView = useCallback(() => {
+    setSensorLocked(false);
+    setOffsetX(0);
+    setOffsetY(0);
+    if (hasSensorSampleRef.current) {
+      gyroAnchorSourceRef.current = 'manual';
+      setGyroAnchor({
+        heading: smoothedHeadingRef.current,
+        pitch: smoothedPitchRef.current,
+      });
+      showNotice('Vista anclada acá — mové el equipo para recorrer el edificio');
+    } else {
+      setLiveHeading(azimuthDeg);
+      setLivePitch(pitchDeg);
+      showNotice('Foto centrada en pantalla');
+    }
+    xrControllerRef.current?.reanchor();
+  }, [azimuthDeg, pitchDeg, showNotice]);
+
   const resetAlignment = () => {
     setScale(activePhoto.scale || 1);
     setOffsetX(activePhoto.offsetX || 0);
@@ -825,8 +919,20 @@ export const ARViewer: React.FC<ARViewerProps> = ({
     setRollDeg(activePhoto.rollDeg || 0);
     setSkewX(activePhoto.perspectiveSkewX || 0);
     setSkewY(activePhoto.perspectiveSkewY || 0);
-    setLiveHeading(azimuthDeg);
-    setLivePitch(pitchDeg);
+    if (hasSensorSampleRef.current && orientationMode === 'relative') {
+      gyroAnchorSourceRef.current = 'auto';
+      setGyroAnchor({
+        heading: smoothedHeadingRef.current,
+        pitch: smoothedPitchRef.current,
+      });
+    } else {
+      gyroAnchorSourceRef.current = 'none';
+      setGyroAnchor(null);
+      if (!hasSensorSampleRef.current) {
+        setLiveHeading(azimuthDeg);
+        setLivePitch(pitchDeg);
+      }
+    }
     xrControllerRef.current?.reanchor();
     showNotice('Encuadre restablecido a la calibración original');
   };
@@ -1423,13 +1529,24 @@ export const ARViewer: React.FC<ARViewerProps> = ({
                     : 'bg-amber-500/30 text-amber-200'
                 }`}
                 title={
-                  distToVantage !== null
-                    ? `A ${formatDistance(distToVantage)} del punto de toma`
-                    : `Orientá la cámara al ${azimuthDeg}° ${cardinalDirectionEs(azimuthDeg)}`
+                  gyroAnchor
+                    ? 'Anclado al giroscopio — tocá Centrar para reajustar donde apuntás'
+                    : distToVantage !== null
+                      ? `A ${formatDistance(distToVantage)} del punto de toma`
+                      : `Orientá la cámara al ${azimuthDeg}° ${cardinalDirectionEs(azimuthDeg)}`
                 }
               >
-                <Compass className="h-3 w-3" />
-                {azimuthDeg}° {cardinalDirectionEs(azimuthDeg)}
+                {gyroAnchor ? (
+                  <>
+                    <Crosshair className="h-3 w-3" />
+                    Giroscopio
+                  </>
+                ) : (
+                  <>
+                    <Compass className="h-3 w-3" />
+                    {azimuthDeg}° {cardinalDirectionEs(azimuthDeg)}
+                  </>
+                )}
               </span>
             )}
           </div>
@@ -1786,6 +1903,25 @@ export const ARViewer: React.FC<ARViewerProps> = ({
               >
                 <Anchor className="h-3.5 w-3.5" />
                 <span>{webxrStarting ? '...' : 'Anclar 3D'}</span>
+              </button>
+            )}
+
+            {!calibratorMode && (
+              <button
+                type="button"
+                onClick={recenterOnCurrentView}
+                className={`flex shrink-0 items-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-semibold transition sm:px-3 ${
+                  !webxrSupported && sensorActive
+                    ? 'bg-emerald-600/90 font-bold text-paper-50 shadow hover:bg-emerald-500'
+                    : 'bg-white/10 text-paper-100 hover:bg-white/20'
+                }`}
+                title="Centrar y anclar la foto histórica donde estás apuntando ahora"
+              >
+                <Crosshair className="h-3.5 w-3.5" />
+                <span className={webxrSupported ? 'hidden sm:inline' : 'inline'}>
+                  <span className="sm:hidden">Centrar</span>
+                  <span className="hidden sm:inline">Centrar acá</span>
+                </span>
               </button>
             )}
 
