@@ -6,6 +6,7 @@ import {
   FlipHorizontal2,
   RefreshCw,
   RotateCcw,
+  Sliders,
   Sparkles,
   Upload,
 } from 'lucide-react';
@@ -18,6 +19,9 @@ interface SelfieModeProps {
   photos: HistoricalPhoto[];
   activePhoto: HistoricalPhoto;
   onSelectPhoto: (photo: HistoricalPhoto) => void;
+  hudVisible?: boolean;
+  onToggleHud?: () => void;
+  onPanelInteraction?: () => void;
 }
 
 interface StoredMask {
@@ -94,6 +98,9 @@ export const SelfieMode: React.FC<SelfieModeProps> = ({
   photos,
   activePhoto,
   onSelectPhoto,
+  hudVisible = true,
+  onToggleHud,
+  onPanelInteraction,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -142,6 +149,7 @@ export const SelfieMode: React.FC<SelfieModeProps> = ({
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
   const [mirrored, setMirrored] = useState(true);
   const [showProportionGuide, setShowProportionGuide] = useState(true);
+  const [showControlsPanel, setShowControlsPanel] = useState(false);
 
   // Proportion & vintage tone controls
   const [personScale, setPersonScale] = useState(0.74);
@@ -156,6 +164,13 @@ export const SelfieMode: React.FC<SelfieModeProps> = ({
   const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(
     null
   );
+  const tapStartRef = useRef<{ x: number; y: number; moved: boolean } | null>(null);
+
+  useEffect(() => {
+    if (!hudVisible) {
+      setShowControlsPanel(false);
+    }
+  }, [hudVisible]);
 
   // Mutable ref so rAF loop reads latest UI sliders without restarting
   const paramsRef = useRef({
@@ -682,28 +697,47 @@ export const SelfieMode: React.FC<SelfieModeProps> = ({
     reader.readAsDataURL(file);
   };
 
-  // Drag person on canvas to match architectural scale & position
+  // Drag person on canvas to match architectural scale & position, or single-tap to toggle HUD
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if ((e.target as HTMLElement).closest('button, input, label')) return;
+    if ((e.target as HTMLElement).closest('button, input, label, [data-hud-panel]')) return;
     dragRef.current = {
       startX: e.clientX,
       startY: e.clientY,
       origX: personX,
       origY: personY,
     };
+    tapStartRef.current = { x: e.clientX, y: e.clientY, moved: false };
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!dragRef.current || !canvasRef.current) return;
-    const rect = canvasRef.current.getBoundingClientRect();
-    const dx = (e.clientX - dragRef.current.startX) / rect.width;
-    const dy = (e.clientY - dragRef.current.startY) / rect.height;
-    setPersonX(Math.max(-0.45, Math.min(0.45, Number((dragRef.current.origX + dx).toFixed(3)))));
-    setPersonY(Math.max(-0.35, Math.min(0.35, Number((dragRef.current.origY + dy).toFixed(3)))));
+    if (tapStartRef.current && !tapStartRef.current.moved) {
+      if (Math.hypot(e.clientX - tapStartRef.current.x, e.clientY - tapStartRef.current.y) > 8) {
+        tapStartRef.current.moved = true;
+      }
+    }
+    if (!tapStartRef.current || tapStartRef.current.moved) {
+      const rect = canvasRef.current.getBoundingClientRect();
+      const dx = (e.clientX - dragRef.current.startX) / rect.width;
+      const dy = (e.clientY - dragRef.current.startY) / rect.height;
+      setPersonX(Math.max(-0.45, Math.min(0.45, Number((dragRef.current.origX + dx).toFixed(3)))));
+      setPersonY(Math.max(-0.35, Math.min(0.35, Number((dragRef.current.origY + dy).toFixed(3)))));
+    }
   };
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const isCleanTap =
+      e.type !== 'pointercancel' && tapStartRef.current !== null && !tapStartRef.current.moved;
     dragRef.current = null;
+    tapStartRef.current = null;
+    if (isCleanTap) {
+      if (showControlsPanel) {
+        setShowControlsPanel(false);
+        onPanelInteraction?.();
+      } else {
+        onToggleHud?.();
+      }
+    }
   };
 
   const captureSelfiePostcard = async () => {
@@ -749,7 +783,7 @@ export const SelfieMode: React.FC<SelfieModeProps> = ({
           : 'Cámara en vivo · Modo retrato suave';
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-black text-paper-50">
+    <div className="relative h-full w-full overflow-hidden bg-black text-paper-50">
       {/* Rendered (non-display:none) source video so iOS Safari & Android Chrome always decode live frames */}
       <video
         ref={videoRef}
@@ -759,13 +793,13 @@ export const SelfieMode: React.FC<SelfieModeProps> = ({
         className="pointer-events-none fixed left-0 top-0 h-[2px] w-[2px] opacity-[0.001]"
       />
 
-      {/* Interactive Selfie Compositor Stage */}
+      {/* Interactive Full-Bleed Selfie Compositor Stage */}
       <div
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
-        className="relative flex min-h-0 flex-1 touch-none items-center justify-center overflow-hidden bg-ink-900"
+        className="absolute inset-0 flex h-full w-full touch-none items-center justify-center overflow-hidden bg-ink-900"
       >
         <canvas
           ref={canvasRef}
@@ -775,7 +809,7 @@ export const SelfieMode: React.FC<SelfieModeProps> = ({
         />
 
         {/* Proportion Human Silhouette Guide */}
-        {showProportionGuide && (
+        {showProportionGuide && hudVisible && (
           <svg
             viewBox="0 0 360 450"
             className="pointer-events-none absolute inset-0 h-full w-full"
@@ -804,8 +838,12 @@ export const SelfieMode: React.FC<SelfieModeProps> = ({
           </svg>
         )}
 
-        {/* Loading / Status Badges */}
-        <div className="pointer-events-none absolute left-3 right-3 top-2 flex flex-wrap items-center justify-between gap-2">
+        {/* Floating Status Badges (below ARViewer top bar) */}
+        <div
+          className={`pointer-events-none absolute inset-x-3 top-14 z-10 flex flex-wrap items-center justify-between gap-2 transition-all duration-300 ease-out ${
+            hudVisible ? 'translate-y-0 opacity-100' : '-translate-y-2 opacity-0'
+          }`}
+        >
           <span className="inline-flex items-center gap-1.5 rounded-full bg-black/65 px-3 py-1 text-[11px] font-semibold text-paper-50 backdrop-blur">
             <Sparkles className="h-3.5 w-3.5 text-copper-400" />
             {statusBadgeText}
@@ -829,7 +867,10 @@ export const SelfieMode: React.FC<SelfieModeProps> = ({
 
         {/* Camera unavailable helper with direct retry + gallery fallback */}
         {cameraState === 'upload-needed' && !hasUploadedSelfie && (
-          <div className="absolute inset-x-4 top-1/2 mx-auto max-w-sm -translate-y-1/2 rounded-2xl border border-white/15 bg-black/80 p-4 text-center backdrop-blur">
+          <div
+            data-hud-panel="true"
+            className="absolute inset-x-4 top-1/2 z-20 mx-auto max-w-sm -translate-y-1/2 rounded-2xl border border-white/15 bg-black/82 p-4 text-center backdrop-blur-md"
+          >
             <p className="font-editorial text-lg font-bold text-paper-50">
               No se pudo encender la cámara
             </p>
@@ -860,161 +901,220 @@ export const SelfieMode: React.FC<SelfieModeProps> = ({
           </div>
         )}
 
-        {toast && (
-          <div className="absolute bottom-4 left-1/2 z-20 -translate-x-1/2 rounded-full bg-pine-700 px-4 py-2 text-xs font-semibold text-paper-50 shadow-xl">
+        {/* Toast when HUD is hidden */}
+        {toast && !hudVisible && (
+          <div className="pointer-events-none absolute bottom-10 left-1/2 z-30 max-w-[90vw] -translate-x-1/2 rounded-full bg-pine-700/95 px-4 py-1.5 text-center text-xs font-semibold text-paper-50 shadow-xl backdrop-blur">
             {toast}
           </div>
         )}
       </div>
 
-      {/* Selfie Controls Dock */}
-      <div className="safe-bottom shrink-0 space-y-2.5 border-t border-white/10 bg-ink-900/95 px-3 pt-2.5 backdrop-blur">
-        {/* Era Switcher */}
-        {photos.length > 1 && (
-          <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
+      {/* Floating macOS-style Selfie Controls Dock + Collapsible Ajustes Popover */}
+      <div
+        data-hud-panel="true"
+        onPointerDown={() => onPanelInteraction?.()}
+        className={`safe-bottom absolute inset-x-0 bottom-0 z-20 flex flex-col items-center gap-2 px-2.5 transition-all duration-300 ease-out sm:px-4 ${
+          hudVisible
+            ? 'translate-y-0 opacity-100'
+            : 'pointer-events-none translate-y-full opacity-0'
+        }`}
+      >
+        {/* Toast feedback above dock */}
+        {toast && hudVisible && (
+          <div className="pointer-events-none max-w-[90vw] rounded-full bg-pine-700/95 px-3.5 py-1.5 text-center text-xs font-semibold text-paper-50 shadow-xl backdrop-blur">
+            {toast}
+          </div>
+        )}
+
+        {/* Collapsible Ajustes Popover (sliders, vintage tones, eras, guide & reset) */}
+        {showControlsPanel && (
+          <div className="max-h-[46dvh] w-full max-w-lg space-y-2.5 overflow-y-auto rounded-2xl border border-white/15 bg-ink-900/90 p-3 shadow-2xl backdrop-blur-md">
+            {/* Era Switcher */}
+            {photos.length > 1 && (
+              <div className="flex items-center gap-1.5 overflow-x-auto border-b border-white/10 pb-2">
+                {photos.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => onSelectPhoto(p)}
+                    className={`shrink-0 rounded-full px-3 py-1 text-[11px] font-semibold transition ${
+                      p.id === activePhoto.id
+                        ? 'bg-copper-500 text-paper-50'
+                        : 'bg-white/10 text-paper-200 hover:bg-white/20'
+                    }`}
+                  >
+                    {p.eraLabel}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* Proportion Scale & Background Zoom */}
+            <div className="grid grid-cols-2 gap-3 text-[11px]">
+              <label className="space-y-1">
+                <div className="flex justify-between text-paper-200">
+                  <span>Tu proporción</span>
+                  <span className="font-mono">{Math.round(personScale * 100)}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={0.35}
+                  max={1.35}
+                  step={0.02}
+                  value={personScale}
+                  onChange={(e) => setPersonScale(Number(e.target.value))}
+                  className="editorial-range w-full"
+                />
+              </label>
+
+              <label className="space-y-1">
+                <div className="flex justify-between text-paper-200">
+                  <span>Zoom fondo {activePhoto.year}</span>
+                  <span className="font-mono">{bgZoom.toFixed(2)}x</span>
+                </div>
+                <input
+                  type="range"
+                  min={0.9}
+                  max={1.8}
+                  step={0.02}
+                  value={bgZoom}
+                  onChange={(e) => setBgZoom(Number(e.target.value))}
+                  className="editorial-range w-full"
+                />
+              </label>
+            </div>
+
+            {/* Vintage Tone Matching Pills */}
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+              {toneButtons.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setToneMode(t.id)}
+                  className={`shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
+                    toneMode === t.id
+                      ? 'bg-paper-50 text-ink-900'
+                      : 'bg-white/10 text-paper-200 hover:bg-white/20'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+
+            {/* Guide & Reset */}
+            <div className="flex items-center justify-between gap-2 border-t border-white/10 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowProportionGuide((v) => !v)}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold ${
+                  showProportionGuide ? 'bg-white/20 text-copper-400' : 'bg-white/10 text-paper-200'
+                }`}
+                title="Mostrar u ocultar guía de proporción humana"
+              >
+                <Eye className="h-3.5 w-3.5" />
+                <span>Guía</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setPersonScale(0.74);
+                  setPersonX(0);
+                  setPersonY(0.04);
+                  setBgZoom(1.02);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-white/10 px-2.5 py-1.5 text-[11px] font-semibold text-paper-200 hover:bg-white/20"
+                title="Restablecer encuadre"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>Restablecer</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Quick era year pills above dock when popover is closed */}
+        {!showControlsPanel && photos.length > 1 && (
+          <div className="flex max-w-full items-center gap-1.5 overflow-x-auto px-1 pb-0.5">
             {photos.map((p) => (
               <button
                 key={p.id}
                 type="button"
                 onClick={() => onSelectPhoto(p)}
-                className={`shrink-0 rounded-full px-3 py-1 text-xs font-semibold transition ${
+                className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-semibold backdrop-blur transition ${
                   p.id === activePhoto.id
-                    ? 'bg-copper-500 text-paper-50'
-                    : 'bg-white/10 text-paper-200 hover:bg-white/20'
+                    ? 'bg-copper-500 text-paper-50 shadow'
+                    : 'bg-black/55 text-paper-200 ring-1 ring-white/15 hover:bg-black/75'
                 }`}
               >
-                {p.eraLabel}
+                {p.year}
               </button>
             ))}
           </div>
         )}
 
-        {/* Proportion Scale & Background Zoom */}
-        <div className="grid grid-cols-2 gap-3 text-[11px]">
-          <label className="space-y-1">
-            <div className="flex justify-between text-paper-200">
-              <span>Tu proporción</span>
-              <span className="font-mono">{Math.round(personScale * 100)}%</span>
-            </div>
+        {/* Compact Single-Row Floating Dock */}
+        <div className="flex w-fit max-w-full items-center gap-1.5 overflow-x-auto rounded-2xl border border-white/15 bg-ink-900/78 px-2 py-1.5 shadow-2xl backdrop-blur-md">
+          <button
+            type="button"
+            onClick={() => setShowControlsPanel((v) => !v)}
+            className={`flex shrink-0 items-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-semibold transition sm:px-3 ${
+              showControlsPanel
+                ? 'bg-copper-500 text-paper-50 shadow'
+                : 'bg-white/10 text-paper-100 hover:bg-white/20'
+            }`}
+            title="Mostrar proporción, zoom de fondo, tonos vintage y guía"
+          >
+            <Sliders className="h-3.5 w-3.5" />
+            <span>Ajustes</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setFacingMode((m) => (m === 'user' ? 'environment' : 'user'))}
+            className="shrink-0 rounded-xl bg-white/10 p-2 text-paper-100 hover:bg-white/20"
+            title="Cambiar cámara frontal / trasera"
+          >
+            <RefreshCw className="h-4 w-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setMirrored((m) => !m)}
+            className={`shrink-0 rounded-xl p-2 transition ${
+              mirrored ? 'bg-white/20 text-copper-400' : 'bg-white/10 text-paper-200 hover:bg-white/20'
+            }`}
+            title="Espejar cámara"
+          >
+            <FlipHorizontal2 className="h-4 w-4" />
+          </button>
+
+          <label
+            className="flex shrink-0 cursor-pointer items-center justify-center rounded-xl bg-white/10 p-2 text-paper-100 hover:bg-white/20"
+            title="Subir selfie desde galería"
+          >
+            <Upload className="h-4 w-4" />
             <input
-              type="range"
-              min={0.35}
-              max={1.35}
-              step={0.02}
-              value={personScale}
-              onChange={(e) => setPersonScale(Number(e.target.value))}
-              className="editorial-range w-full"
+              type="file"
+              accept="image/*"
+              onChange={handleUploadSelfie}
+              className="hidden"
             />
           </label>
-
-          <label className="space-y-1">
-            <div className="flex justify-between text-paper-200">
-              <span>Zoom fondo {activePhoto.year}</span>
-              <span className="font-mono">{bgZoom.toFixed(2)}x</span>
-            </div>
-            <input
-              type="range"
-              min={0.9}
-              max={1.8}
-              step={0.02}
-              value={bgZoom}
-              onChange={(e) => setBgZoom(Number(e.target.value))}
-              className="editorial-range w-full"
-            />
-          </label>
-        </div>
-
-        {/* Vintage Tone Matching Pills */}
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-          {toneButtons.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setToneMode(t.id)}
-              className={`shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
-                toneMode === t.id
-                  ? 'bg-paper-50 text-ink-900'
-                  : 'bg-white/10 text-paper-200 hover:bg-white/20'
-              }`}
-            >
-              {t.label}
-            </button>
-          ))}
-        </div>
-
-        {/* Bottom Action Buttons */}
-        <div className="flex items-center justify-between gap-1.5">
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setShowProportionGuide((v) => !v)}
-              className={`rounded-xl p-2 text-xs ${
-                showProportionGuide ? 'bg-white/20 text-copper-400' : 'bg-white/10 text-paper-200'
-              }`}
-              title="Mostrar u ocultar guía de proporción humana"
-            >
-              <Eye className="h-4 w-4" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setFacingMode((m) => (m === 'user' ? 'environment' : 'user'))}
-              className="rounded-xl bg-white/10 p-2 text-paper-200 hover:bg-white/20"
-              title="Cambiar cámara frontal / trasera"
-            >
-              <RefreshCw className="h-4 w-4" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setMirrored((m) => !m)}
-              className={`rounded-xl p-2 ${
-                mirrored ? 'bg-white/20 text-copper-400' : 'bg-white/10 text-paper-200'
-              }`}
-              title="Espejar cámara"
-            >
-              <FlipHorizontal2 className="h-4 w-4" />
-            </button>
-
-            <label
-              className="flex cursor-pointer items-center justify-center rounded-xl bg-white/10 p-2 text-paper-200 hover:bg-white/20"
-              title="Subir selfie desde galería"
-            >
-              <Upload className="h-4 w-4" />
-              <input
-                type="file"
-                accept="image/*"
-                onChange={handleUploadSelfie}
-                className="hidden"
-              />
-            </label>
-
-            <button
-              type="button"
-              onClick={() => {
-                setPersonScale(0.74);
-                setPersonX(0);
-                setPersonY(0.04);
-                setBgZoom(1.02);
-              }}
-              className="rounded-xl bg-white/10 p-2 text-paper-200 hover:bg-white/20"
-              title="Restablecer encuadre"
-            >
-              <RotateCcw className="h-4 w-4" />
-            </button>
-          </div>
 
           <button
             type="button"
             onClick={captureSelfiePostcard}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-copper-500 px-3.5 py-2 text-xs font-bold text-paper-50 shadow hover:bg-copper-600"
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-copper-500 px-3 py-2 text-xs font-bold text-paper-50 shadow hover:bg-copper-600"
+            title="Guardar selfie de época"
           >
             {cameraState === 'live' && !hasUploadedSelfie ? (
               <Camera className="h-4 w-4" />
             ) : (
               <Download className="h-4 w-4" />
             )}
-            <span>Guardar selfie</span>
+            <span>Guardar</span>
           </button>
         </div>
       </div>
